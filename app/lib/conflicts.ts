@@ -1,3 +1,18 @@
+import type { FileStatus } from "./types";
+
+export function conflictFileGroups(files: FileStatus[], filter: string) {
+  const query = filter.trim().toLowerCase();
+  const groups = new Map<string, FileStatus[]>();
+  for (const file of files) {
+    if (!file.path.toLowerCase().includes(query)) continue;
+    const directory = file.path.substring(0, file.path.lastIndexOf("/"));
+    const group = groups.get(directory);
+    if (group) group.push(file);
+    else groups.set(directory, [file]);
+  }
+  return Array.from(groups, ([directory, files]) => ({ directory, files }));
+}
+
 export interface ConflictBlock { start: number; end: number; ours: string; theirs: string }
 export const hasConflictMarkers = (text: string) => /^(<<<<<<<|=======|>>>>>>>|\|\|\|\|\|\|\|)/m.test(text);
 export function conflictBlocks(text: string): ConflictBlock[] {

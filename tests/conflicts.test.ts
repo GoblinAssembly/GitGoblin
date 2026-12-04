@@ -1,5 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { conflictBlocks, acceptConflict, hasConflictMarkers, conflictSidePreview } from '../app/lib/conflicts';
+import { conflictBlocks, acceptConflict, hasConflictMarkers, conflictSidePreview, conflictFileGroups } from '../app/lib/conflicts';
+
+it('groups conflict paths by directory and filters duplicate filenames by their full path', () => {
+  const files = ['api/item.ts', 'item.ts', 'web/item.ts', 'api/test.ts'].map(path => ({
+    path, index: 'U', worktree: 'U', conflict: true,
+  }));
+  expect(conflictFileGroups(files, '').map(group => [group.directory, group.files.length]))
+    .toEqual([['api', 2], ['', 1], ['web', 1]]);
+  expect(conflictFileGroups(files, ' WEB/ITEM ')).toEqual([{ directory: 'web', files: [files[2]] }]);
+  expect(conflictFileGroups(files, 'missing')).toEqual([]);
+});
 describe('conflict resolution', () => {
   it('resolves one diff3 block while preserving context and subsequent conflicts', () => {
     const block = '<<<<<<< HEAD\ncurrent\n||||||| base\nancestor\n=======\nincoming\n>>>>>>> commit\n';

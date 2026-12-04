@@ -8,10 +8,13 @@ import {
   AlertTriangle,
   ArrowDown,
   GitMerge,
+  Folder,
+  Search,
 } from "lucide-vue-next";
 import type { Snapshot, GitRequest } from "~/lib/types";
 import {
   conflictBlocks,
+  conflictFileGroups,
   acceptConflict,
   acceptConflictLines,
   hasConflictMarkers,
@@ -104,6 +107,16 @@ const canSave = computed(
 const filename = (file: string) => file.split("/").at(-1) || file;
 const directory = (file: string) =>
   file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+const filter = ref("");
+const explorer = ref<HTMLElement>();
+const groups = computed(() => conflictFileGroups(files.value, filter.value));
+function isEdited(file: string) {
+  const draft = drafts.get(file);
+  return draft && draft.result !== originals.get(draft.fingerprint);
+}
+watch([path, filter], () => {
+  explorer.value?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+}, { flush: "post" });
 watch(
   () => [path.value, loading.value],
   async () => {
@@ -196,6 +209,7 @@ async function resolve(mode = "") {
     });
     drafts.delete(path.value);
     current.value = undefined;
+    filter.value = "";
     if (files.value[0]) await select(files.value[0].path);
   } catch (e) {
     error.value = String(e);
@@ -245,7 +259,7 @@ onMounted(() => {
     class="[&_.ours_.active-conflict]:bg-[var(--selection)] [&_.ours_.active-conflict]:shadow-[inset_3px_0_#8ca4ec] [&_.theirs_.active-conflict]:bg-[var(--success-bg)] [&_.theirs_.active-conflict]:shadow-[inset_3px_0_#7bbe9b] [&_.empty-block]:[height:clamp(130px,_21vh,_210px)] [&_.empty-block]:flex [&_.empty-block]:flex-col [&_.empty-block]:items-center [&_.empty-block]:justify-center [&_.empty-block]:bg-[var(--bg)] [&_.empty-block]:gap-[7px] [&_.empty-block]:text-center [&_.empty-block>span]:text-[23px] [&_.empty-block>span]:text-[var(--muted)] [&_.empty-block_strong]:text-[12px] [&_.empty-block_strong]:text-[var(--fg-secondary)] [&_.empty-block_p]:text-[11px] [&_.empty-block_p]:text-[var(--muted)]"
   >
     <AppDialogPanel
-      class="modal resolver-modal w-[98vw] max-w-[98vw] max-h-[97vh] overflow-hidden p-0 h-[97vh] flex flex-col"
+      class="modal resolver-modal w-[98vw] max-w-[calc(100vw-32px)] max-h-[97vh] overflow-hidden p-0 h-[97vh] flex flex-col"
       aria-labelledby="resolver-title"
     >
       <header
@@ -264,8 +278,7 @@ onMounted(() => {
             Resolve {{ operation || "Git" }} conflicts
           </h2>
           <p class="m-0">
-            Compare both versions above. Build and save your resolved file
-            below.
+            Compare both versions, then save your resolution.
           </p>
         </div>
         <AppButton
@@ -305,59 +318,54 @@ onMounted(() => {
       </div>
       <div
         v-if="files.length"
-        class="resolver-layout grid grid-cols-[210px_minmax(0,_1fr)] flex-1 min-h-0 overflow-hidden [&.single-file]:grid-cols-[minmax(0,_1fr)] [@media(max-width:1050px)]:grid-cols-[185px_minmax(0,_1fr)] [@media(max-width:750px)]:grid-cols-[1fr] [@media(max-width:750px)]:overflow-auto"
+        class="resolver-layout grid grid-cols-[clamp(236px,23vw,360px)_minmax(0,1fr)] flex-1 min-h-0 overflow-hidden [&.single-file]:grid-cols-[minmax(0,_1fr)] [@media(max-width:750px)]:flex [@media(max-width:750px)]:flex-col [@media(max-width:750px)]:overflow-auto"
         :class="{ 'single-file': files.length === 1 }"
       >
-        <nav
-          aria-label="Conflicted files"
-          class="resolver-files border-r-[1px] border-solid border-r-[var(--line)] bg-[var(--bg)] py-[18px] px-[12px] overflow-auto [&_button]:flex [&_button]:items-start [&_button]:gap-[9px] [&_button]:w-full [&_button]:py-[12px] [&_button]:px-[9px] [&_button]:text-left [&_button]:whitespace-normal [&_button]:mb-[6px] [&_button]:border-[1px] [&_button]:border-solid [&_button]:border-[transparent] [&_button>svg]:shrink-0 [&_button>svg]:mt-[2px] [&_button>svg]:text-[var(--fg-secondary)] [&_button>span:first-of-type]:min-w-0 [&_button>span:first-of-type]:flex-1 [&_strong]:block [&_small]:block [&_em]:block [&_strong]:text-[12px] [&_strong]:[overflow-wrap:anywhere] [&_small]:text-[10px] [&_small]:text-[var(--muted)] [&_small]:leading-[1.5] [&_small]:mt-[4px] [&_small]:[overflow-wrap:anywhere] [&_em]:text-[var(--warning)] [&_em]:text-[10px] [&_em]:mt-[5px] [&_em]:[font-style:normal] [&_.active]:bg-[var(--selection)] [&_.active]:[border-color:#a5b3ff38] [.single-file_&]:hidden [@media(max-width:750px)]:max-h-[130px] [@media(max-width:750px)]:[border-right:0]"
-        >
-          <div
-            class="files-heading flex justify-between pt-0 px-[8px] pb-[14px] text-[var(--muted)] text-[10px] tracking-[1px] font-semibold [&_span]:tracking-normal"
-          >
-            FILES TO RESOLVE <span>{{ files.length }}</span>
+        <nav v-if="files.length > 1" aria-label="Conflicted files"
+          class="flex min-h-0 flex-col border-r border-[var(--line)] bg-[var(--bg)] max-[750px]:shrink-0 max-[750px]:border-r-0 max-[750px]:border-b">
+          <div class="border-b border-[var(--line)] px-3 py-3 max-[750px]:hidden">
+            <div class="mb-2 flex items-center justify-between text-[13px] font-semibold">
+              Files to resolve <span class="text-[var(--muted)] tabular-nums">{{ files.length }}</span>
+            </div>
+            <div class="relative">
+              <Search :size="14" class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--muted)]" />
+              <AppInput v-model="filter" type="search" aria-label="Filter files by name or path"
+                placeholder="Filter files…" class="w-full pl-8" />
+            </div>
           </div>
-          <AppButton
-            class="[.segmented_button&.active]:bg-[var(--hover)] [.segmented_button&.active]:text-[var(--fg)] [.segmented_button&.active]:shadow-[0_1px_3px_#0004]"
-            v-for="file in files"
-            :key="file.path"
-            :class="[{ active: path === file.path }]"
-            :aria-current="path === file.path ? 'true' : undefined"
-            :title="file.path"
-            :disabled="loading"
-            @click="select(file.path)"
-          >
-            <FileTypeIcon :path="file.path" :size="16" /><span
-              ><strong>{{ filename(file.path) }}</strong
-              ><small class="[:where(&)]:text-[11px]">{{
-                directory(file.path) || "Repository root"
-              }}</small
-              ><em
-                v-if="
-                  drafts.get(file.path)?.result !== undefined &&
-                  drafts.get(file.path)?.result !==
-                    originals.get(drafts.get(file.path)!.fingerprint)
-                "
-                >Unsaved changes</em
-              ></span
-            ><span
-              class="file-dot w-[6px] h-[6px] rounded-full bg-[var(--warning-bg)] shrink-0 mt-[6px]"
-            />
-          </AppButton>
+          <div ref="explorer" class="min-h-0 flex-1 overflow-y-auto px-2 pb-2 max-[750px]:hidden">
+            <section v-for="group in groups" :key="group.directory" :aria-label="group.directory || 'Repository root'">
+              <div :title="group.directory || 'Repository root'"
+                class="sticky top-0 z-[1] flex items-center gap-2 bg-[var(--bg)] px-2 pb-1 pt-3 text-[11px] text-[var(--muted)]">
+                <Folder :size="14" />
+                <span dir="rtl" class="truncate text-left"><bdi>{{ group.directory || "Repository root" }}</bdi></span>
+              </div>
+              <AppButton v-for="file in group.files" :key="file.path"
+                class="flex min-h-8 w-full justify-start gap-2 px-2 py-1 text-left aria-[current=true]:bg-[var(--selection)] focus-visible:outline-offset-[-2px]"
+                :aria-current="path === file.path ? 'true' : undefined"
+                :aria-label="file.path + (isEdited(file.path) ? ', unsaved changes' : '')"
+                :title="file.path" :disabled="loading" @click="select(file.path)">
+                <FileTypeIcon :path="file.path" :size="16" />
+                <span class="truncate">{{ filename(file.path) }}</span>
+                <span v-if="isEdited(file.path)" class="ml-auto shrink-0 text-[11px] text-[var(--warning)]">Unsaved</span>
+              </AppButton>
+            </section>
+            <p v-if="!groups.length" role="status" class="px-2 py-3 text-[var(--muted)]">No matching files</p>
+          </div>
+          <select :value="path" :disabled="loading" aria-label="Choose a conflicted file"
+            class="m-2 hidden min-w-0 rounded border border-[var(--line)] bg-[var(--panel)] p-2 max-[750px]:block"
+            @change="select(($event.target as HTMLSelectElement).value)">
+            <option v-for="file in files" :key="file.path" :value="file.path">{{ file.path }}{{ isEdited(file.path) ? " (unsaved)" : "" }}</option>
+          </select>
         </nav>
         <main
-          class="resolver-editor min-w-0 min-h-0 overflow-auto py-[12px] px-[18px] flex flex-col [&>.syntax-code.editable]:h-auto [&>.syntax-code.editable]:flex-1 [&>.syntax-code.editable]:min-h-[180px] [&>.syntax-code.editable]:[border-color:var(--line)] [@media(max-width:750px)]:overflow-visible [@media(max-width:750px)]:p-[14px]"
+          class="resolver-editor min-w-0 min-h-0 overflow-auto py-[12px] px-[18px] flex flex-col [&>.syntax-code.editable]:h-auto [&>.syntax-code.editable]:flex-1 [&>.syntax-code.editable]:min-h-[180px] [&>.syntax-code.editable]:[border-color:var(--line)] [@media(max-width:750px)]:flex-none [@media(max-width:750px)]:overflow-visible [@media(max-width:750px)]:p-[14px]"
           :aria-busy="loading"
         >
-          <div
-            class="file-heading flex [align-items:baseline] gap-[12px] py-[8px] px-[12px] border-b-[1px] border-solid border-b-[var(--line)] min-h-[var(--review-heading-height)] [&>svg]:text-[var(--muted)] [&>span:first-of-type]:font-[Consolas,_monospace] [&>span:first-of-type]:flex-1 [&>span:first-of-type]:overflow-hidden [&>span:first-of-type]:whitespace-nowrap [@media(max-width:1250px)]:p-[10px] [@media(max-width:1250px)]:gap-[6px] [@media(max-width:1250px)]:[&>span:first-of-type]:text-[10px] h-[var(--review-heading-height)] shrink-0 mb-[10px] [&>span]:text-[var(--muted)] [&>span]:text-[11px] [&>span]:overflow-hidden [&>span]:whitespace-nowrap [&>span]:text-ellipsis [&_h3]:shrink-0 [@media(max-width:750px)]:flex-wrap bg-[var(--panel)] [&>span:first-of-type]:[font-family:inherit] [&>span:first-of-type]:text-[12px]! [&>span:first-of-type]:text-[var(--fg)]"
-          >
-            <h3
-              class="m-0 text-[14px] [:where(&)]:m-0 [:where(&)]:text-[16px] [:where(&)]:[font-weight:550]"
-            >
-              {{ filename(path) }}
-            </h3>
-            <span :title="path">{{ directory(path) }}</span>
+          <div :title="path" class="mb-2 flex min-w-0 shrink-0 items-center gap-2 border-b border-[var(--line)] pb-2">
+            <FileTypeIcon :path="path" :size="18" />
+            <h3 class="m-0 truncate text-[15px] font-semibold">{{ filename(path) }}</h3>
+            <span dir="rtl" class="min-w-0 shrink-[3] truncate text-left text-[12px] text-[var(--muted)]"><bdi>{{ directory(path) }}</bdi></span>
           </div>
           <p v-if="loading" class="loading-message m-0 text-[var(--muted)]">
             Loading file…
@@ -375,7 +383,7 @@ onMounted(() => {
               class="conflict-navigation shrink-0 flex items-center gap-[12px] mb-[14px]"
             >
               <span
-                class="conflict-status flex items-center gap-[6px] text-[var(--warning)] bg-[var(--warning-bg)] border-[1px] border-solid border-[var(--line)] rounded-[5px] py-[5px] px-[8px] text-[11px] whitespace-nowrap [&.resolved]:text-[var(--success)]"
+                class="conflict-status flex items-center gap-[6px] text-[var(--warning)] bg-[var(--warning-bg)] border-[1px] border-solid border-[var(--line)] rounded-[5px] py-[5px] px-[8px] text-[11px] whitespace-nowrap [&.resolved]:text-[var(--success)] [&.resolved]:bg-[var(--success-bg)]"
                 :class="{ resolved: !blocks.length }"
                 ><AlertTriangle v-if="blocks.length" :size="14" /><Check
                   v-else
@@ -413,12 +421,12 @@ onMounted(() => {
               </div>
             </div>
             <div
-              class="resolver-sides flex-1 min-h-[180px] grid grid-cols-[repeat(2,_minmax(0,_1fr))] gap-[12px] [@media(max-width:750px)]:grid-cols-[1fr]"
+              class="resolver-sides flex-1 min-h-[180px] grid grid-cols-[repeat(2,_minmax(0,_1fr))] gap-[12px] [@media(max-width:750px)]:flex [@media(max-width:750px)]:flex-col"
             >
               <section
                 v-for="side in ['ours', 'theirs'] as const"
                 :key="side"
-                class="source-card relative flex flex-col min-w-0 min-h-0 border-[1px] border-solid border-[var(--line)] rounded-[8px] overflow-hidden bg-[var(--panel)] [&.ours]:border-t-[2px] [&.ours]:border-solid [&.ours]:border-t-[var(--line)] [&.theirs]:border-t-[2px] [&.theirs]:border-solid [&.theirs]:border-t-[var(--line)] [&_header]:shrink-0 [&_header]:flex [&_header]:items-center [&_header]:justify-between [&_header]:gap-[8px] [&_header]:py-[11px] [&_header]:px-[12px] [&_header]:bg-[var(--selection)] [&_.syntax-code]:h-full [&_.syntax-code]:min-h-[120px] [&_.syntax-code]:border-0 [&_.syntax-code]:rounded-none"
+                class="source-card max-[750px]:h-[200px] max-[750px]:shrink-0 relative flex flex-col min-w-0 min-h-0 border-[1px] border-solid border-[var(--line)] rounded-[8px] overflow-hidden bg-[var(--panel)] [&.ours]:border-t-[2px] [&.ours]:border-solid [&.ours]:border-t-[var(--accent)] [&.theirs]:border-t-[2px] [&.theirs]:border-solid [&.theirs]:border-t-[var(--success)] [&_header]:shrink-0 [&_header]:flex [&_header]:items-center [&_header]:justify-between [&_header]:gap-[8px] [&_header]:py-[11px] [&_header]:px-[12px] [&_header]:bg-[var(--raised)] [&_.syntax-code]:h-full [&_.syntax-code]:min-h-[120px] [&_.syntax-code]:border-0 [&_.syntax-code]:rounded-none"
                 :class="side"
               >
                 <header>
@@ -433,7 +441,7 @@ onMounted(() => {
                   </div>
                   <AppButton
                     v-if="!current.binary"
-                    class="accept-block flex items-center gap-[5px] py-[6px] px-[9px] text-[11px] bg-[var(--selection)] border-[1px] border-solid border-[var(--line)] whitespace-nowrap"
+                    class="accept-block flex items-center gap-[5px] py-[6px] px-[9px] text-[11px] bg-[var(--panel)] border-[1px] border-solid border-[var(--line)] whitespace-nowrap"
                     @click="accept(side)"
                   >
                     <Check :size="14" />{{
@@ -527,7 +535,7 @@ onMounted(() => {
                   <h4 class="m-0 text-[13px]">Changes to save</h4>
                 </div>
                 <span
-                  class="result-status text-[var(--warning)] text-[10px] [&.resolved]:text-[var(--success)]"
+                  class="result-status text-[var(--warning)] text-[10px] [&.resolved]:text-[var(--success)] [&.resolved]:bg-[var(--success-bg)]"
                   :class="{ resolved: canSave }"
                   >{{
                     canSave
