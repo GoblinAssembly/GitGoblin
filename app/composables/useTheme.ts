@@ -1,8 +1,9 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue';
 
 export const themes = [
-  { id: 'daylight', name: 'Daylight', description: 'Soft white · clear contrast' },
-  { id: 'midnight', name: 'Midnight', description: 'Quiet charcoal · cool blue' },
+  { id: 'daylight', name: 'Daylight' },
+  { id: 'midnight', name: 'Midnight' },
+  { id: 'graphite', name: 'Graphite' },
   { id: 'system', name: 'System', description: 'Follow your device' },
 ] as const;
 export type Theme = typeof themes[number]['id'];

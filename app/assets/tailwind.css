@@ -18,3 +18,138 @@
   --color-ui-muted: var(--muted);
   --color-ui-accent: var(--accent);
 }
+
+html[data-theme="graphite"] {
+  --chrome: #19191b;
+  --bg: #232325;
+  --panel: #303033;
+  --raised: #38383c;
+  --hover: #414147;
+  --selection: #494951;
+  --line: #49494e;
+  --fg: #f0f0f2;
+  --fg-secondary: #d3d3d9;
+  --muted: #bdbdc6;
+  --accent: #8bd1f5;
+  --accent-hover: #b5e5fc;
+  --on-accent: #182b36;
+  --scrim: #111113bf;
+
+  & .titlebar { background: var(--chrome); }
+  & .chat-tab.selected { background: var(--selection); border-color: var(--accent); }
+  & *::selection { background: #386580; }
+  & *::-webkit-scrollbar-thumb { background-color: var(--line); }
+}
+
+html[data-density="compact"] {
+  --button-padding-y: 4px;
+  --field-padding-y: 5px;
+  --control-padding-x: 7px;
+  --titlebar-height: 36px;
+  --review-heading-height: 32px;
+  --tree-row-height: 22px;
+  --tree-row-padding: 2px;
+  --tree-row-font: 11px;
+  --file-heading-padding: 3px;
+  --default-files-width: clamp(180px, 23%, 260px);
+  font-size: 12px;
+
+  & .app-shell { --pane-heading-height: 38px; }
+
+  & .titlebar {
+    & .brand { gap: 6px; padding-inline: 8px; font-size: 13px; }
+    & .brand img { width: 20px; height: 20px; }
+    & .workspace-modes { width: 118px; height: 26px; grid-template-columns: repeat(2, 1fr); gap: 2px; margin-left: 4px; padding: 2px; }
+    & .workspace-modes button { font-size: 11px; }
+    & .workspace-modes svg { width: 13px; height: 13px; }
+    & .window-controls > button { width: 34px; }
+    & .chat-tabs { gap: 4px; padding: 2px 6px; }
+    & .chat-tab-strip { gap: 3px; }
+    & .chat-tab { height: 26px; max-width: 244px; border-radius: 4px; }
+    & .chat-tab > button[role="tab"] { gap: 5px; padding: 0 5px; }
+    & .chat-tab .tab-label strong { font-size: 11px; }
+    & .chat-tab .tab-label small { @apply sr-only; }
+    & .chat-tab .state-badge { width: 16px; height: 16px; }
+    & .chat-tab .tab-close { width: 24px; height: 24px; margin-inline: 0 1px; }
+    & .chat-tab > button:focus-visible { outline-offset: -2px; }
+    & .chat-tabs > button { height: 26px; padding-block: 0; }
+  }
+
+  & .toolbar-actions > button { height: 26px; padding: 2px 6px; }
+  & .toolbar-actions > button > span { display: none; }
+
+  & :is(.sidebar, .workspace) { border-radius: 4px; }
+  & .sidebar { margin: 3px 0 3px 3px; }
+  & .workspace { margin: 3px; }
+  & .sidebar-scroll { padding: 4px 4px 10px; }
+  & .sidebar {
+    & .repository-picker {
+      height: auto;
+      min-height: 28px;
+      gap: 6px;
+      padding: 3px 7px;
+      border-radius: 4px 4px 0 0;
+    }
+    & .repository-picker strong { font-size: 12px; }
+    & .repository-picker svg { width: 15px; height: 15px; }
+    & .sidebar-scroll { padding-top: 2px; }
+    & .main-nav { gap: 1px; margin-bottom: 5px; padding-inline-start: 8px; }
+    & .main-nav > button {
+      min-height: 24px;
+      gap: 5px;
+      padding: 2px 6px;
+      font-size: 11px;
+      line-height: 14px;
+    }
+    & .main-nav svg { width: 14px; height: 14px; }
+    & .main-nav .count { min-width: 16px; padding: 0 4px; }
+    & .main-nav + .nav-section { margin-top: 5px; padding-top: 4px; }
+    & .nav-section > :not(.section-heading) { margin-inline-start: 8px; max-inline-size: calc(100% - 8px); }
+  }
+  & .sidebar .section-heading { padding-block: 4px; }
+  & .sidebar .nav-section > .section-heading:not(:first-child) { margin-top: 5px; padding-top: 5px; }
+  & .sidebar .worktree-name { gap: 1px; }
+  & .sidebar-footer { padding: 4px 7px; }
+  & .sidebar-footer > div { padding-top: 4px; }
+
+  & .changes-title { margin-bottom: 4px; padding: 3px 8px; border-radius: 4px; }
+  & .changes-title [aria-label="Active Git context"] { margin-top: 0; line-height: 14px; }
+  & .review-grid { gap: 4px; }
+  & :is(.files-panel, .review-panel) { border-radius: 4px; }
+  & .files-panel > .pane-resize { right: -7px; }
+  & .files-toolbar { padding: 2px 4px; }
+  & .files-toolbar .icon-button { width: 24px; height: 24px; }
+  & .compact-file-row { padding-block: 0; gap: 4px; font-size: 11px; }
+  & .compact-file-row .file-status { padding: 0 4px; }
+  & .folder-stage { padding-block: 0; }
+
+  & .commit-form { gap: 4px; padding: 5px 7px; }
+  & .commit-form textarea { min-height: 44px; padding: 4px 6px; line-height: 1.4; }
+  & .commit-form-actions { gap: 4px; }
+  & .commit-form-actions button { padding: 3px 6px; }
+  & .commit-detail .panel-heading { min-height: 32px; padding: 3px 8px; }
+  & .commit-metadata { padding: 8px 12px; }
+  & .commit-metadata dl { gap: 4px; margin-block: 8px; }
+  & .commit-metadata p { padding-top: 7px; }
+  & .ref-label { line-height: 13px; }
+  & .history-footer { min-height: 24px; padding: 2px 8px; }
+
+  & .diff-actions { min-height: 32px; gap: 4px; padding: 2px 6px; }
+  & .diff-actions .small,
+  & .diff-layout button { min-height: 23px; padding-block: 2px; }
+  & .diff-scroll { padding-bottom: 12px; }
+  & .hunk-header { padding: 3px 8px; }
+  & .hunk-header .small { padding-block: 2px; }
+
+  & .workspace :is(td, th) { padding-block: 4px; }
+  & .sidebar-context-menu [role="menuitem"] { min-height: 22px; padding-block: 2px; }
+  & [role="listbox"] [role="option"] { padding-block: 3px; }
+  & .repository-menu-row > button:first-child { padding-block: 3px; }
+
+  & .chat-connection { padding: 5px 8px; }
+  & .conversation-body { padding: 8px 10px; }
+  & .conversation-body .message p { font-size: 12px; line-height: 1.5; }
+  & .composer { margin: 4px; padding: 5px 8px; }
+  & .composer-footer { gap: 4px; }
+  & :is(.modal-heading, .resolver-heading) { padding: 8px 12px; }
+}

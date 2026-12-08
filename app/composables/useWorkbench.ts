@@ -29,28 +29,40 @@ export function useWorkbench() {
   watch(repo, () => { historyBranch.value = undefined; }, { flush: 'sync' });
   const historyPageSize = 500;
   let historyGeneration = 0, historyQuery = '';
-  async function loadHistory(reset = false) {
+  async function loadHistory(reset = false, revealCommit?: string) {
     if (example.value || (!reset && (historyLoading.value || !historyHasMore.value))) return;
     const request = ++historyGeneration;
     const root = repo.value;
     const query = reset ? search.value : historyQuery;
-    const offset = reset ? 0 : commits.value.length;
+    let offset = reset ? 0 : commits.value.length;
+    const previousSelection = selectedCommit.value;
     historyLoading.value = true;
     try {
-      const page = await git<Commit[]>({ repo: root, action: 'history', text: query, target: historyBranch.value?.name, mode: historyBranch.value?.mode, offset, limit: historyPageSize + 1 });
-      if (request !== historyGeneration || root !== repo.value) return;
-      const items = page.slice(0, historyPageSize);
-      if (reset) {
-        // Keep older loaded pages when a refresh leaves the first page unchanged.
-        const unchanged = query === historyQuery && items.length === historyPageSize && items.every((item, i) => commits.value[i]?.id === item.id);
-        if (!unchanged) { commits.value = items; historyHasMore.value = page.length > historyPageSize; }
-        else commits.value = [...items, ...commits.value.slice(historyPageSize)];
-      } else {
-        const seen = new Set(commits.value.map((commit) => commit.id));
-        commits.value = [...commits.value, ...items.filter((commit) => !seen.has(commit.id))];
-        historyHasMore.value = page.length > historyPageSize;
-      }
-      historyQuery = query;
+      do {
+        const page = await git<Commit[]>({ repo: root, action: 'history', text: query, target: historyBranch.value?.name, mode: historyBranch.value?.mode, offset, limit: historyPageSize + 1 });
+        if (request !== historyGeneration || root !== repo.value) return;
+        const items = page.slice(0, historyPageSize);
+        if (reset) {
+          // Keep older loaded pages when a refresh leaves the first page unchanged.
+          const unchanged = query === historyQuery && items.length === historyPageSize && items.every((item, i) => commits.value[i]?.id === item.id);
+          if (!unchanged) { commits.value = items; historyHasMore.value = page.length > historyPageSize; }
+          else commits.value = [...items, ...commits.value.slice(historyPageSize)];
+          offset = commits.value.length;
+          reset = false;
+        } else {
+          const seen = new Set(commits.value.map((commit) => commit.id));
+          commits.value = [...commits.value, ...items.filter((commit) => !seen.has(commit.id))];
+          historyHasMore.value = page.length > historyPageSize;
+          offset += items.length;
+        }
+        historyQuery = query;
+        if (!revealCommit || view.value !== "history" || selectedCommit.value !== previousSelection || busy.value) return;
+        const commit = commits.value.find(item => item.id === revealCommit);
+        if (commit) {
+          void selectCommit(commit);
+          return;
+        }
+      } while (historyHasMore.value);
     } catch (e) {
       if (request === historyGeneration) error.value = String(e);
     } finally {
@@ -77,14 +89,16 @@ export function useWorkbench() {
     notice = ref<WorkspaceNotice>(),
     example = ref(false);
   const branchFiles = ref<string[]>([]),
+    branchLoading = ref(false),
     selectedCommit = ref<Commit>(),
     historyDiff = ref(""),
     reflog = ref<string>(),
     reflogLoading = ref(false);
   let timer: ReturnType<typeof setInterval> | undefined,
     generation = 0,
-    diffGeneration = 0,
-    polling = false;
+    diffGeneration = 0;
+  let pendingRefresh: Promise<void> | undefined;
+  const refreshing = ref(false);
   const pendingStages = ref<{ paths: Set<string>; stage: boolean }[]>([]);
   const staging = computed(() => pendingStages.value.length > 0);
   let stageQueue = Promise.resolve();
@@ -125,12 +139,54 @@ export function useWorkbench() {
   const selectedFile = computed(() =>
     snapshot.value?.files.find((f) => f.path === selected.value),
   );
+  const localReviews = new Map<string, { path: string; group: "working" | "staged" }>();
+
+  function rememberLocalReview() {
+    if (!repo.value || example.value || mode.value === "branch") return;
+    localReviews.set(normalize(repo.value), {
+      path: selected.value,
+      group: mode.value === "staged" ? "staged" : "working",
+    });
+  }
+
+  function reconcileSelection(follow = false) {
+    if (currentFiles.value.some(file => file.path === selected.value)) return;
+    if (mode.value !== "branch") {
+      const other = mode.value === "staged" ? working.value : staged.value;
+      if ((follow && other.some(file => file.path === selected.value)) || (!currentFiles.value.length && other.length)) {
+        mode.value = mode.value === "staged" ? "working" : "staged";
+        if (currentFiles.value.some(file => file.path === selected.value)) return;
+      }
+    }
+    selected.value = currentFiles.value[0]?.path || "";
+  }
+
+  function restoreLocalReview() {
+    const saved = example.value ? undefined : localReviews.get(normalize(repo.value));
+    mode.value = saved?.group ?? "working";
+    selected.value = saved?.path ?? "";
+    reconcileSelection(true);
+  }
+
+  function showLocalChanges() {
+    if (mode.value === "branch") restoreLocalReview();
+    view.value = "changes";
+  }
+
+  function compareBranch(branch: string) {
+    rememberLocalReview();
+    base.value = branch;
+    mode.value = "branch";
+    view.value = "changes";
+  }
   async function read<T>(action: string, extra: Partial<GitRequest> = {}) {
     return git<T>({ repo: repo.value, action, ...extra });
   }
   async function loadDiff(background = false, conditional = background) {
     const request = ++diffGeneration;
-    const file = selected.value;
+    const file = mode.value === "branch" && !currentFiles.value.some(file => file.path === selected.value)
+      ? ""
+      : selected.value;
     const key = JSON.stringify([repo.value, mode.value, base.value, file, wholeFile.value]);
     const switchedFile = key !== displayedDiffKey;
     if (switchedFile) {
@@ -170,9 +226,19 @@ export function useWorkbench() {
     }
   }
   async function refresh(full = false) {
-    if (!repo.value || example.value || polling || busy.value || repositoryLoading.value) return;
+    if (!repo.value || example.value || busy.value || repositoryLoading.value) return;
     const request = generation;
-    polling = true;
+    if (pendingRefresh) {
+      if (!full) return;
+      await pendingRefresh;
+      if (request === generation) await refresh(true);
+      return;
+    }
+    pendingRefresh = refreshSnapshot(full, request);
+    await pendingRefresh;
+  }
+  async function refreshSnapshot(full: boolean, request: number) {
+    refreshing.value = full;
     try {
       const metadataDue = full || !snapshot.value || Date.now() - metadataLoadedAt >= 15_000;
       const lightweight = metadataDue ? undefined : await read<{ files: FileStatus[]; head: string }>('refresh');
@@ -186,14 +252,14 @@ export function useWorkbench() {
       if (JSON.stringify(next) !== JSON.stringify(snapshot.value)) snapshot.value = next;
       base.value = comparisonBase(next, base.value);
       if (mode.value === "branch" && base.value) {
+        const target = base.value;
         const files = await read<string[]>("branch-files", {
-          target: base.value,
+          target,
         });
-        if (request !== generation) return;
+        if (request !== generation || mode.value !== "branch" || target !== base.value) return;
         branchFiles.value = files;
       }
-      if (!currentFiles.value.some((f) => f.path === selected.value))
-        selected.value = currentFiles.value[0]?.path || "";
+      reconcileSelection(true);
       const loading = loadDiff(true, !reloadMetadata);
       await loading;
       if (full || changed) {
@@ -202,7 +268,8 @@ export function useWorkbench() {
     } catch (e) {
       if (request === generation) error.value = String(e);
     } finally {
-      polling = false;
+      pendingRefresh = undefined;
+      refreshing.value = false;
     }
   }
   async function openRepo(path?: string) {
@@ -240,6 +307,7 @@ export function useWorkbench() {
       selectedCommit.value = undefined;
       historyDiff.value = "";
       diffGeneration++;
+      rememberLocalReview();
       repo.value = loaded.root;
       example.value = false;
       snapshot.value = loaded;
@@ -247,9 +315,8 @@ export function useWorkbench() {
       commits.value = [];
       diff.value = { text: "", fingerprint: "" };
       view.value = "changes";
-      mode.value = "working";
       base.value = comparisonBase(loaded, base.value);
-      selected.value = currentFiles.value[0]?.path || "";
+      restoreLocalReview();
       void loadDiff();
       void loadHistory(true);
       const repositoryRoot = loaded.repositoryRoot || loaded.worktrees[0]?.path || loaded.root;
@@ -297,12 +364,11 @@ export function useWorkbench() {
     view.value = "changes";
     error.value = "";
   }
-  async function refreshFiles() {
+  async function refreshFiles(paths?: string[]) {
     try {
       const files = await read<FileStatus[]>('status');
       if (snapshot.value) snapshot.value = { ...snapshot.value, files };
-      if (!currentFiles.value.some(file => file.path === selected.value))
-        selected.value = currentFiles.value[0]?.path || '';
+      reconcileSelection(paths?.includes(selected.value));
       void loadDiff(true);
     } catch (e) {
       error.value = `Could not refresh changed files: ${e}`;
@@ -334,7 +400,7 @@ export function useWorkbench() {
       error.value = String(e);
       throw e;
     } finally {
-      if (indexOnly) await refreshFiles();
+      if (indexOnly) await refreshFiles(paths);
       busy.value = false;
       if (!indexOnly) await refresh(true);
     }
@@ -355,7 +421,7 @@ export function useWorkbench() {
       filterHistory(`refs/heads/${text}`, filter.mode);
     }
   }
-  async function stageFiles(paths: string[], fileMode: string) {
+  async function stageFiles(paths: string[], fileMode: string, fingerprint?: string) {
     if (!paths.length || !['working', 'staged'].includes(fileMode)) return;
     const action = fileMode === 'staged' ? 'unstage' : 'stage';
     if (example.value) throw new Error("This is an example workspace. Open a real repository in the desktop app to make changes.");
@@ -370,9 +436,14 @@ export function useWorkbench() {
     const operation = stageQueue.then(async () => {
       notice.value = { kind: "info", message: `${action === 'stage' ? 'Staging' : 'Unstaging'} ${paths.length} files...` };
       try {
-        const out = await read<string>(paths.length > 1 ? `${action}-files` : action,
-          paths.length > 1 ? { files: paths.map(path => ({ path })) } : { path: paths[0] });
-        notice.value = { kind: "success", message: out?.trim() || "Done" };
+        const out = await read<string>(paths.length > 1 ? `${action}-files` : fingerprint ? `${action}-reviewed` : action,
+          paths.length > 1 ? { files: paths.map(path => ({ path })) } : { path: paths[0], fingerprint });
+        notice.value = {
+          kind: "success",
+          message: paths.length === 1
+            ? `${paths[0]} ${action === "stage" ? "staged" : "unstaged"}.`
+            : out?.trim() || "Index updated.",
+        };
         return out;
       } catch (e) {
         const failure = paths.length === 1 ? new Error(`0 of 1 files ${action === 'stage' ? 'staged' : 'unstaged'}. ${e}`) : e;
@@ -388,8 +459,7 @@ export function useWorkbench() {
         }
         pendingStages.value.shift();
         busy.value = staging.value;
-        if (!currentFiles.value.some(file => file.path === selected.value))
-          selected.value = currentFiles.value[0]?.path || '';
+        reconcileSelection(pending.paths.has(selected.value));
         if (!staging.value) void loadDiff(true);
       }
     });
@@ -410,6 +480,21 @@ export function useWorkbench() {
       error.value = String(e);
     }
   }
+  async function showBranchTip(id: string) {
+    if (!repo.value || repositoryLoading.value) return;
+    view.value = "history";
+    if (historyBranch.value || search.value || historyQuery) {
+      historyBranch.value = undefined;
+      search.value = "";
+      commits.value = example.value ? demoCommits : [];
+    }
+    const commit = commits.value.find(item => item.id === id);
+    if (commit) {
+      void selectCommit(commit);
+    } else {
+      await loadHistory(true, id);
+    }
+  }
   async function searchHistory() {
     if (example.value) {
       commits.value = demoCommits.filter((c) =>
@@ -419,20 +504,31 @@ export function useWorkbench() {
     }
     await loadHistory(true);
   }
-  watch([selected, mode, base, wholeFile], () => void loadDiff());
-  watch([mode, base], async () => {
-    if (mode.value === "branch" && !example.value && base.value) {
+  watch([repo, selected, mode], rememberLocalReview);
+  watch([repo, mode, base, example], async ([root, group, target, isExample], _, onCleanup) => {
+    branchLoading.value = false;
+    if (group !== "branch") return;
+    branchFiles.value = [];
+    let active = true;
+    onCleanup(() => { active = false; });
+    if (!isExample && target) {
+      branchLoading.value = true;
       try {
-        branchFiles.value = await read<string[]>("branch-files", {
-          target: base.value,
-        });
+        const files = await read<string[]>("branch-files", { target });
+        if (!active || root !== repo.value || group !== mode.value || target !== base.value) return;
+        branchFiles.value = files;
       } catch (e) {
-        error.value = String(e);
+        if (active) error.value = String(e);
+      } finally {
+        if (active) branchLoading.value = false;
       }
     }
-    if (!currentFiles.value.some((file) => file.path === selected.value))
-      selected.value = currentFiles.value[0]?.path || "";
+    if (active) {
+      reconcileSelection();
+      void loadDiff();
+    }
   });
+  watch([selected, mode, base, wholeFile], () => void loadDiff());
   watch([view, repo, example], async ([next, , isExample], _, onCleanup) => {
     if (next !== "reflog") return;
     if (isExample) {
@@ -580,6 +676,7 @@ export function useWorkbench() {
     diff,
     diffLoading,
     repositoryLoading,
+    branchLoading,
     wholeFile,
     mode,
     base,
@@ -599,7 +696,10 @@ export function useWorkbench() {
     reflogLoading,
     openRepo,
     showExample,
+    showLocalChanges,
+    compareBranch,
     refresh,
+    refreshing,
     loadDiff,
     read,
     mutate,
@@ -607,6 +707,7 @@ export function useWorkbench() {
     stageFiles,
     staging,
     selectCommit,
+    showBranchTip,
     searchHistory,
   };
 }

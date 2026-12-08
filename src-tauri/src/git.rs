@@ -42,6 +42,8 @@ pub struct Request {
     #[serde(default)]
     pub target: String,
     #[serde(default)]
+    pub expected_branch: Option<String>,
+    #[serde(default)]
     pub text: String,
     #[serde(default)]
     pub mode: String,
@@ -151,6 +153,12 @@ fn branch(repo: &Path, value: &str) -> Result<(), String> {
         return Err("Invalid branch name.".into());
     }
     git(repo, &["check-ref-format", "--branch", value]).map(|_| ())
+}
+
+fn checked_out_branch(repo: &Path) -> String {
+    git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .map(|branch| branch.trim().to_owned())
+        .unwrap_or_else(|_| "Detached HEAD".into())
 }
 fn rename_branch(repo: &Path, req: &Request) -> Result<Value, String> {
     let old = &req.target;
@@ -546,7 +554,7 @@ pub fn execute_checked(req: Request, check: impl Fn() -> Result<(), String>) -> 
                     "refs/tags",
                 ],
                 ));
-                let branch = scope.spawn(|| git(&repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_else(|_| "Detached HEAD".into()));
+                let branch = scope.spawn(|| checked_out_branch(&repo));
                 let trees = scope.spawn(|| worktrees(&repo));
                 let gitdir = scope.spawn(|| git(&repo, &["rev-parse", "--absolute-git-dir"]));
                 let stashes = scope.spawn(|| git(&repo, &["stash", "list", "--format=%gd%x09%s"]));
@@ -688,6 +696,10 @@ pub fn execute_checked(req: Request, check: impl Fn() -> Result<(), String>) -> 
             bulk::update(&repo, &[BulkFile { path: req.path.clone(), fingerprint: String::new() }], req.action == "stage")?;
             json!("Index updated")
         }
+        "stage-reviewed" | "unstage-reviewed" => {
+            bulk::update_reviewed(&repo, &req, req.action == "stage-reviewed")?;
+            json!("Index updated")
+        }
         "patch" => {
             check_fingerprint(&repo, &req)?;
             if !req.text.starts_with("diff --git ") || req.text.matches("diff --git ").count() != 1
@@ -714,11 +726,17 @@ pub fn execute_checked(req: Request, check: impl Fn() -> Result<(), String>) -> 
             bytes(&repo, &args, Some(req.text.as_bytes()))?;
             args.pop();
             bytes(&repo, &args, Some(req.text.as_bytes()))?;
-            json!("Selected changes staged")
+            json!(if req.mode == "staged" { "Selected changes unstaged" } else { "Selected changes staged" })
         }
         "commit" | "amend" => {
             if req.text.trim().is_empty() {
                 return Err("Write a commit message first.".into());
+            }
+            if let Some(expected) = &req.expected_branch {
+                let current = checked_out_branch(&repo);
+                if expected != &current {
+                    return Err(format!("The checked-out branch changed from {expected} to {current}. Review staged changes and try again."));
+                }
             }
             let mut args = vec!["commit", "-F", "-"];
             if req.action == "amend" {
@@ -1332,6 +1350,7 @@ mod tests {
             action: action.into(),
             path: String::new(),
             target: String::new(),
+            expected_branch: None,
             text: String::new(),
             mode: String::new(),
             fingerprint: String::new(),
@@ -1357,7 +1376,13 @@ mod tests {
         req.text = "   ".into();
         assert!(execute(req).is_err());
         let mut req = request(repo, "commit");
+        req.text = "Stale destination".into();
+        req.expected_branch = Some("other-branch".into());
+        assert!(execute(req).unwrap_err().contains("checked-out branch changed"));
+        assert_eq!(git(repo, &["show", ":file.txt"]).unwrap(), "staged\n");
+        let mut req = request(repo, "commit");
         req.text = "Add file\n\nKeep local edits out of the commit.".into();
+        req.expected_branch = Some(checked_out_branch(repo));
         execute(req).unwrap();
         assert_eq!(git(repo, &["show", "HEAD:file.txt"]).unwrap(), "staged\n");
         assert_eq!(fs::read_to_string(repo.join("file.txt")).unwrap(), "unstaged\n");
@@ -2234,6 +2259,24 @@ mod tests {
             assert_eq!(files[0]["index"], if action == "stage" { "A" } else { "?" });
         }
         assert!(is_read_only("status"));
+    }
+
+    #[test]
+    fn reviewed_file_staging_rejects_changed_content() {
+        let dir = fixture();
+        let repo = dir.path();
+        fs::write(repo.join("file.txt"), "reviewed\n").unwrap();
+        let mut stage = request(repo, "stage-reviewed");
+        stage.path = "file.txt".into();
+        stage.fingerprint = fingerprint(repo, "file.txt").unwrap();
+        fs::write(repo.join("file.txt"), "changed\n").unwrap();
+        assert!(execute(stage).unwrap_err().contains("changed since you reviewed"));
+        assert!(git(repo, &["ls-files"]).unwrap().is_empty());
+        let mut retry = request(repo, "stage-reviewed");
+        retry.path = "file.txt".into();
+        retry.fingerprint = fingerprint(repo, "file.txt").unwrap();
+        execute(retry).unwrap();
+        assert_eq!(git(repo, &["show", ":file.txt"]).unwrap(), "changed\n");
     }
 
     #[test]

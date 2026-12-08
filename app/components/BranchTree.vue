@@ -11,17 +11,27 @@ import {
 } from "lucide-vue-next";
 import type { BranchNode } from "~/lib/branches";
 import type { GitRef } from "~/lib/types";
-defineProps<{
+const props = defineProps<{
   nodes: BranchNode[];
+  doubleClickCheckout?: boolean;
   filtersDisabled?: boolean;
   activeFilter?: { name: string; mode: "only" | "exclude" };
 }>();
 const emit = defineEmits<{
   select: [branch: GitRef];
+  preview: [branch: GitRef];
   rename: [branch: GitRef];
   filter: [branch: GitRef, mode: "only" | "exclude"];
   context: [event: MouseEvent | KeyboardEvent, branch: GitRef];
+  remoteContext: [event: MouseEvent | KeyboardEvent, name: string];
 }>();
+function activateBranch(event: MouseEvent, branch: GitRef) {
+  if (event.detail === 0 || (!props.doubleClickCheckout && event.detail === 1)) {
+    emit("select", branch);
+  } else if (event.detail === 1) {
+    emit("preview", branch);
+  }
+}
 function renameWithKeyboard(event: KeyboardEvent, branch: GitRef) {
   if (!branch.name.startsWith("refs/heads/")) return;
   event.preventDefault();
@@ -43,23 +53,29 @@ function branchTitle(branch: GitRef) {
 <template>
   <ul class="m-0 grid min-w-0 list-none grid-cols-1 gap-[2px] p-0 [details>&]:mt-[2px] [details>&]:pl-[14px]">
     <li v-for="node in nodes" :key="node.path">
-      <details v-if="node.children.length" open>
+      <details v-if="node.remote || node.children.length" open>
         <AppTreeRow
           as="summary"
           class="tree-row min-h-[28px] cursor-pointer list-none hover:bg-[var(--hover)] hover:text-[var(--fg)] [&::-webkit-details-marker]:hidden"
           :title="node.path"
+          :aria-haspopup="node.remote ? 'menu' : undefined"
+          @contextmenu="node.remote && emit('remoteContext', $event, node.remote)"
+          @keydown.shift.f10="node.remote && emit('remoteContext', $event, node.remote)"
+          @keydown.context-menu="node.remote && emit('remoteContext', $event, node.remote)"
         >
           <ChevronRight
             class="shrink-0 [details[open]>summary>&]:rotate-90"
             :size="14"
           /><span>{{ node.name }}</span>
         </AppTreeRow>
-        <BranchTree
+        <BranchTree v-if="node.children.length"
           :nodes="node.children"
+          :double-click-checkout="doubleClickCheckout"
           :filters-disabled="filtersDisabled"
           :active-filter="activeFilter"
           @filter="(branch, mode) => $emit('filter', branch, mode)"
           @select="$emit('select', $event)"
+          @preview="$emit('preview', $event)"
           @rename="$emit('rename', $event)"
           @context="(event, branch) => $emit('context', event, branch)"
         />
@@ -78,7 +94,8 @@ function branchTitle(branch: GitRef) {
           @contextmenu="$emit('context', $event, node.branch)"
           @keydown.shift.f10.prevent="$emit('context', $event, node.branch)"
           @keydown.f2="renameWithKeyboard($event, node.branch)"
-          @click="$emit('select', node.branch)"
+          @click="activateBranch($event, node.branch)"
+          @dblclick="doubleClickCheckout && $emit('select', node.branch)"
         >
           <Check v-if="node.branch.current" :size="14" /><GitBranch
             v-else

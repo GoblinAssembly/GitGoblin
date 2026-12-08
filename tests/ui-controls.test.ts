@@ -6,7 +6,11 @@ import * as Vue from "vue";
 import * as Reka from "reka-ui";
 import * as Icons from "lucide-vue-next";
 import * as theme from '../app/composables/useTheme';
+import * as reorderAnimation from '../app/composables/useReorderAnimation';
+import * as sidebar from '../app/lib/sidebar';
 import { afterEach, expect, it, vi } from "vitest";
+
+const repositoryNative = { desktop: vi.fn(() => false), git: vi.fn() };
 
 // Exercise the production templates and Reka controls, including their portals.
 function component(name: string): Vue.Component {
@@ -23,6 +27,9 @@ function component(name: string): Vue.Component {
     "reka-ui": Reka,
     "lucide-vue-next": Icons,
     "~/composables/useTheme": theme,
+    "~/composables/useReorderAnimation": reorderAnimation,
+    "~/lib/sidebar": sidebar,
+    "~/lib/native": repositoryNative,
   };
   new Function(
     "require",
@@ -44,7 +51,7 @@ const AppButton = component("AppButton"),
   AppInput = component("AppInput"),
   AppTextarea = component("AppTextarea");
 const cleanup: (() => void)[] = [];
-function mount(render: () => Vue.VNode) {
+function mount(render: () => Vue.VNode, components: Record<string, Vue.Component> = {}) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = Vue.createApp({ setup: () => render });
@@ -52,6 +59,7 @@ function mount(render: () => Vue.VNode) {
   app.component('AppInput', AppInput);
   app.component('AppDialog', AppDialog);
   app.component('AppDialogPanel', component('AppDialogPanel'));
+  for (const [name, componentValue] of Object.entries(components)) app.component(name, componentValue);
   app.mount(host);
   cleanup.push(() => {
     app.unmount();
@@ -275,20 +283,341 @@ it("opens a context menu at a requested location and invokes the chosen action",
   );
 });
 
-it('opens settings categories by keyboard and emits the selected theme', async () => {
+it('navigates settings categories and appearance tabs by keyboard', async () => {
   const settings = component('AppSettings');
   const chosen = vi.fn();
   mount(() => Vue.h(settings, { theme: 'system', error: '', onTheme: chosen }));
   await Vue.nextTick();
   const midnight = document.querySelector<HTMLButtonElement>('button[aria-label="Midnight"]')!;
-  expect(midnight).not.toBeNull();
+  expect(midnight.getAttribute('aria-pressed')).toBe('false');
+  const system = document.querySelector('button[aria-label="System"][aria-pressed="true"]')!;
+  expect(system.querySelector('svg')).not.toBeNull();
   midnight.click();
   expect(chosen).toHaveBeenCalledWith('midnight');
-  const appearance = document.querySelector<HTMLButtonElement>('[role="tab"][data-state="active"]')!;
+  document.querySelector<HTMLButtonElement>('button[aria-label="Graphite"]')!.click();
+  expect(chosen).toHaveBeenCalledWith('graphite');
+  const themeTab = document.querySelector<HTMLButtonElement>('[aria-label="Appearance settings"] [role="tab"][aria-selected="true"]')!;
+  expect(themeTab.textContent).toBe('Theme');
+  themeTab.focus();
+  key(themeTab, 'ArrowRight');
+  await Vue.nextTick(); await Vue.nextTick();
+  expect(document.activeElement?.textContent).toBe('Compact mode');
+  expect(document.activeElement?.getAttribute('aria-selected')).toBe('true');
+  await vi.waitFor(() => expect(document.getElementById(themeTab.getAttribute('aria-controls')!)?.hidden).toBe(true));
+
+  const appearance = document.querySelector<HTMLButtonElement>('[aria-label="Settings categories"] [role="tab"][aria-selected="true"]')!;
   appearance.focus();
   key(appearance, 'ArrowDown');
   await Vue.nextTick(); await Vue.nextTick();
   expect(document.activeElement?.textContent).toContain('Shortcuts');
+});
+
+it("controls Repository tabs independently of Compact mode", async () => {
+  const settings = component("AppSettings");
+  const compactMode = Vue.ref(false);
+  const showRepositoryTabs = Vue.ref(false);
+  mount(() => Vue.h(settings, {
+    theme: "system",
+    error: "",
+    compactMode: compactMode.value,
+    "onUpdate:compactMode": (value: boolean) => { compactMode.value = value; },
+    showRepositoryTabs: showRepositoryTabs.value,
+    "onUpdate:showRepositoryTabs": (value: boolean) => { showRepositoryTabs.value = value; },
+  }));
+  await Vue.nextTick();
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Appearance settings"] [role="tab"]')];
+  const toolbar = tabs.find(tab => tab.textContent === "Toolbar")!;
+  const compact = tabs.find(tab => tab.textContent === "Compact mode")!;
+  const panel = (tab: HTMLButtonElement) => document.getElementById(tab.getAttribute("aria-controls")!);
+  toolbar.focus();
+  await vi.waitFor(() => expect(panel(toolbar)?.querySelector('[role="switch"]')).not.toBeNull());
+  const repoSwitch = panel(toolbar)!.querySelector<HTMLInputElement>('[role="switch"]')!;
+  expect(repoSwitch.labels?.[0]?.textContent?.trim()).toBe("Repository tabs");
+  expect(compactMode.value).toBe(false);
+  repoSwitch.click();
+  expect(showRepositoryTabs.value).toBe(true);
+
+  compact.focus();
+  await vi.waitFor(() => expect(panel(compact)?.querySelectorAll('[role="switch"]')).toHaveLength(1));
+  panel(compact)!.querySelector<HTMLInputElement>('[role="switch"]')!.click();
+  expect(compactMode.value).toBe(true);
+  expect(showRepositoryTabs.value).toBe(true);
+
+  toolbar.focus();
+  await vi.waitFor(() => expect(panel(toolbar)?.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(true));
+  panel(toolbar)!.querySelector<HTMLInputElement>('[role="switch"]')!.click();
+  expect(showRepositoryTabs.value).toBe(false);
+  expect(compactMode.value).toBe(true);
+});
+
+it("chooses where the Git toolbar appears", async () => {
+  const settings = component("AppSettings");
+  const position = Vue.ref<"left" | "right" | "above">("right");
+  mount(() => Vue.h(settings, {
+    theme: "system",
+    error: "",
+    gitToolbarPosition: position.value,
+    "onUpdate:gitToolbarPosition": (value: typeof position.value) => { position.value = value; },
+  }));
+  await Vue.nextTick();
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Appearance settings"] [role="tab"]')];
+  tabs.find(tab => tab.textContent === "Toolbar")!.focus();
+  await vi.waitFor(() => expect(document.querySelector('input[name="git-toolbar-position"]')).not.toBeNull());
+  const radio = (value: string) => document.querySelector<HTMLInputElement>(`input[name="git-toolbar-position"][value="${value}"]`)!;
+  for (const side of ["left", "right", "above"]) {
+    const preview = radio(side).closest("label")?.querySelector(`.toolbar-layout[data-position="${side}"]`);
+    expect(preview?.getAttribute("aria-hidden")).toBe("true");
+    expect(preview?.querySelector(".toolbar-layout-actions")).not.toBeNull();
+  }
+  expect(radio("right").checked).toBe(true);
+  radio("above").closest("label")!.click();
+  expect(position.value).toBe("above");
+  await Vue.nextTick();
+  radio("left").click();
+  expect(position.value).toBe("left");
+});
+
+it("animates, cancels and saves a dragged sidebar order, and supports keyboard moves", async () => {
+  const media = vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
+  cleanup.push(() => media.mockRestore());
+  const settings = component("AppSettings");
+  const order = Vue.ref(sidebar.restoreSidebarSectionOrder());
+  mount(() => Vue.h(settings, {
+    theme: "system",
+    error: "",
+    sidebarSectionOrder: order.value,
+    "onUpdate:sidebarSectionOrder": (value: sidebar.SidebarSection[]) => { order.value = value; },
+  }));
+  await Vue.nextTick();
+  const selector = '[aria-label="Reorder Worktrees"]';
+  expect(document.querySelector(selector)).toBeNull();
+  const appearanceTabs = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Appearance settings"] [role="tab"]')];
+  appearanceTabs.find(tab => tab.textContent === 'Sidebar')!.focus();
+  await vi.waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
+  const handle = document.querySelector<HTMLButtonElement>(selector)!;
+  const row = handle.closest('li')!;
+  const list = row.closest('ol')!;
+  handle.setPointerCapture = vi.fn();
+  list.getBoundingClientRect = () => new DOMRect(0, 0, 200, 160);
+  for (const [index, section] of [...list.querySelectorAll('li')].entries()) {
+    Object.defineProperties(section, {
+      offsetTop: { get: () => Number(section.style.order || index) * 32 },
+      offsetHeight: { value: 32 },
+    });
+    section.getBoundingClientRect = () => new DOMRect(0, section.offsetTop, 200, 32);
+    section.animate = vi.fn().mockReturnValue({ cancel: vi.fn() });
+  }
+  function pointer(type: string, clientY: number) {
+    handle.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, isPrimary: true, pointerId: 1, clientX: 180, clientY,
+    }));
+  }
+
+  pointer('pointerdown', 48);
+  pointer('pointermove', 85);
+  await Vue.nextTick();
+  expect(row.style.order).toBe('2');
+  await Vue.nextTick();
+  expect(list.querySelector('[data-sidebar-section="remotes"]')?.animate).toHaveBeenCalledWith(
+    [{ transform: "translateY(32px)" }, { transform: "translateY(0)" }],
+    { duration: 160, easing: "ease-out" },
+  );
+  expect(order.value).toEqual(["branches", "worktrees", "remotes", "tags", "stashes"]);
+  pointer('pointerup', 180);
+  await Vue.nextTick();
+  expect(row.style.order).toBe('');
+  expect(order.value[1]).toBe('worktrees');
+
+  pointer('pointerdown', 48);
+  pointer('pointermove', 85);
+  await Vue.nextTick();
+  pointer('pointerup', 85);
+  await Vue.nextTick();
+  expect(order.value).toEqual(["branches", "remotes", "worktrees", "tags", "stashes"]);
+  expect([...list.children].map(section => section.textContent?.trim()))
+    .toEqual(["Branches", "Remotes", "Worktrees", "Tags", "Stashes"]);
+  key(handle, 'ArrowUp');
+  await Vue.nextTick();
+  expect(order.value[1]).toBe('worktrees');
+});
+
+it("opens a context menu for a remote that has no fetched branches", async () => {
+  const branchTree = component("BranchTree");
+  const remoteContext = vi.fn();
+  const host = mount(() => Vue.h(branchTree, {
+    nodes: [{ name: "upstream", path: "upstream", remote: "upstream", children: [] }],
+    onRemoteContext: remoteContext,
+  }), { AppTreeRow: component("AppTreeRow") });
+  const remote = host.querySelector("summary")!;
+  expect(remote.getAttribute("aria-haspopup")).toBe("menu");
+  remote.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+  expect(remoteContext.mock.calls[0]?.[1]).toBe("upstream");
+});
+
+it("searches Quick Launch and runs the selected command with the keyboard", async () => {
+  const quickLaunch = component("GitQuickLaunch");
+  const selected = vi.fn();
+  const commands = [
+    { label: "Create branch", run: vi.fn() },
+    { label: "Create tag", run: vi.fn() },
+    { label: "Delete tag", disabled: true, run: vi.fn() },
+  ];
+  mount(() => Vue.h(quickLaunch, { commands, onSelect: selected }));
+  await vi.waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Search Git commands"));
+  const search = document.activeElement as HTMLInputElement;
+  search.value = "create";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  await Vue.nextTick();
+  expect([...document.querySelectorAll('[role="option"]')].map(option => option.textContent?.trim()))
+    .toEqual(["Create branch", "Create tag"]);
+  key(search, "ArrowDown");
+  await Vue.nextTick();
+  expect(search.getAttribute("aria-activedescendant")).toBe("git-command-1");
+  key(search, "Enter");
+  expect(selected).toHaveBeenCalledWith(commands[1]);
+  search.value = "tag delete";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  await Vue.nextTick();
+  expect(document.querySelector('[role="status"]')?.textContent).toBe("No matching commands");
+});
+
+it("previews nested branches on a single click when double-click checkout is enabled", async () => {
+  const branchTree = component("BranchTree");
+  const checkedOut = vi.fn();
+  const previewed = vi.fn();
+  const doubleClickCheckout = Vue.ref(false);
+  const local = { name: "refs/heads/topic/local" };
+  const remote = { name: "refs/remotes/origin/remote" };
+  const nodes = [{
+    path: "topic",
+    name: "topic",
+    children: [
+      { path: "topic/local", name: "local", branch: local, children: [] },
+      { path: "topic/remote", name: "remote", branch: remote, children: [] },
+    ],
+  }];
+  const host = mount(() => Vue.h(branchTree, { nodes, doubleClickCheckout: doubleClickCheckout.value, onSelect: checkedOut, onPreview: previewed }),
+    { BranchTree: branchTree, AppTreeRow: component("AppTreeRow") });
+  const click = (row: HTMLButtonElement, detail: number) => row.dispatchEvent(new MouseEvent("click", { detail, bubbles: true }));
+  const [localRow, remoteRow] = host.querySelectorAll<HTMLButtonElement>(".branch-row > .tree-row");
+  click(localRow!, 1);
+  click(localRow!, 2);
+  localRow!.dispatchEvent(new MouseEvent("dblclick", { detail: 2, bubbles: true }));
+  expect(checkedOut.mock.calls).toEqual([[local]]);
+  expect(previewed).not.toHaveBeenCalled();
+
+  doubleClickCheckout.value = true;
+  await Vue.nextTick();
+  click(remoteRow!, 1);
+  click(remoteRow!, 2);
+  expect(previewed.mock.calls).toEqual([[remote]]);
+  expect(checkedOut.mock.calls).toEqual([[local]]);
+  remoteRow!.dispatchEvent(new MouseEvent("dblclick", { detail: 2, bubbles: true }));
+  click(localRow!, 0);
+  expect(checkedOut.mock.calls).toEqual([[local], [remote], [local]]);
+  expect(previewed.mock.calls).toEqual([[remote]]);
+});
+
+it("marks both active and inactive repositories with local changes", async () => {
+  const repositoryTabs = component("RepositoryTabs");
+  const tabs = ["a", "b", "c"].map(id => ({ id, path: id, name: id, favorite: false }));
+  const worktree = Vue.ref({ id: "a", dirty: true });
+  repositoryNative.desktop.mockReturnValue(true);
+  repositoryNative.git.mockResolvedValueOnce([{ path: "edit.txt" }]).mockRejectedValueOnce(new Error("Folder unavailable"));
+  vi.useFakeTimers();
+  cleanup.push(() => {
+    vi.useRealTimers();
+    repositoryNative.desktop.mockReset().mockReturnValue(false);
+    repositoryNative.git.mockReset();
+  });
+  const host = mount(() => Vue.h(repositoryTabs, {
+    tabs,
+    active: "a",
+    busy: false,
+    worktree: worktree.value,
+    order: [],
+  }));
+
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="b, local changes"]')).not.toBeNull());
+  expect(host.querySelector('[aria-label="a, local changes"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="c, local changes"]')).toBeNull();
+  expect(repositoryNative.git.mock.calls).toEqual([
+    [{ repo: "b", action: "status" }],
+    [{ repo: "c", action: "status" }],
+  ]);
+
+  worktree.value = { id: "a", dirty: false };
+  repositoryNative.git.mockResolvedValue([]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(host.querySelector('[aria-label$="local changes"]')).toBeNull();
+});
+
+it.each([false, true])("previews and commits tab moves (reduced motion: %s)", async (reducedMotion) => {
+  const media = vi.spyOn(window, "matchMedia").mockReturnValue({ matches: reducedMotion } as MediaQueryList);
+  cleanup.push(() => media.mockRestore());
+  const componentValue = component("RepositoryTabs");
+  const tabs = ["a", "b", "c"].map(id => ({ id, path: id, name: id, favorite: false }));
+  const order = Vue.ref<string[]>([]);
+  const select = vi.fn();
+  const host = mount(() => Vue.h(componentValue, {
+    tabs,
+    active: "b",
+    busy: false,
+    order: order.value,
+    "onUpdate:order": (value: string[]) => { order.value = value; },
+    onSelect: select,
+  }));
+  function tab(id: string) {
+    return host.querySelector<HTMLButtonElement>(`[data-repository-tab="${id}"]`)!;
+  }
+  function pointer(target: Element, type: string, x: number, y = 10) {
+    target.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, isPrimary: true, pointerId: 1, clientX: x, clientY: y,
+    }));
+  }
+  const first = tab("a");
+  first.setPointerCapture = vi.fn();
+  first.parentElement!.getBoundingClientRect = () => new DOMRect(0, 0, 300, 22);
+  for (const [index, { id }] of tabs.entries()) {
+    const button = tab(id);
+    Object.defineProperties(button, {
+      offsetLeft: { get: () => Number(button.style.order || index) * 100 },
+      offsetWidth: { value: 100 },
+    });
+    button.getBoundingClientRect = () => new DOMRect(button.offsetLeft, 0, 100, 22);
+    button.animate = vi.fn().mockReturnValue({ cancel: vi.fn() });
+  }
+
+  pointer(first, "pointerdown", 50);
+  pointer(first, "pointermove", 270);
+  await Vue.nextTick();
+  expect(tab("a").style.order).toBe("2");
+  expect(tab("a").hasAttribute("data-dragged")).toBe(true);
+  await Vue.nextTick();
+  if (reducedMotion) expect(tab("b").animate).not.toHaveBeenCalled();
+  else expect(tab("b").animate).toHaveBeenCalledWith(
+    [{ transform: "translateX(100px)" }, { transform: "translateX(0)" }],
+    { duration: 160, easing: "ease-out" },
+  );
+  expect(order.value).toEqual([]);
+  pointer(first, "pointerup", 270, 40);
+  await Vue.nextTick();
+  expect(tab("a").style.order).toBe("");
+  expect(order.value).toEqual([]);
+
+  pointer(first, "pointerdown", 50);
+  pointer(first, "pointermove", 270);
+  await Vue.nextTick();
+  pointer(first, "pointerup", 270);
+  first.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  await Vue.nextTick();
+  expect(select).not.toHaveBeenCalled();
+  expect(order.value).toEqual(["b", "c", "a"]);
+  expect([...host.querySelectorAll<HTMLButtonElement>("[data-repository-tab]")].map(tab => tab.dataset.repositoryTab))
+    .toEqual(order.value);
+  tab("a").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true, bubbles: true }));
+  await Vue.nextTick();
+  expect(order.value).toEqual(["b", "a", "c"]);
 });
 
 it('pairs inside settings, keeps failed input for retry and clears it on success', async () => {

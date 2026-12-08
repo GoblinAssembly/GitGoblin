@@ -6,7 +6,7 @@ export function prepareDiff(text: string) {
   return parseDiffFiles(text).map(file => ({ ...file, hunks: file.hunks.map(hunk => ({ ...hunk, rows: splitDiffLines(hunk.lines) })) }));
 }
 
-export function diffGeometry(text: string, layout: string, rowHeight: number, fontSize: number, selectedFile = '', parsed = prepareDiff(text)) {
+export function diffGeometry(text: string, layout: string, rowHeight: number, fontSize: number, selectedFile = '', parsed = prepareDiff(text), hunkHeadingHeight = 42) {
   const displayed = selectedFile ? parsed.filter(file => diffFileStatus(file.header)?.path === selectedFile) : parsed;
 
   let offset = 0,
@@ -22,7 +22,7 @@ export function diffGeometry(text: string, layout: string, rowHeight: number, fo
       24;
     if (!file.hunks.length) offset += plainHeight;
     const hunks = file.hunks.map((hunk) => {
-      offset += 50;
+      offset += hunkHeadingHeight + 8;
       const top = offset;
       const rows = layout === "split" ? hunk.rows : [];
       for (const row of rows)

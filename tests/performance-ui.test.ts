@@ -4,6 +4,7 @@ import { compileScript, parse } from '@vue/compiler-sfc';
 import { ModuleKind, transpile } from 'typescript';
 import * as Vue from 'vue';
 import * as Icons from 'lucide-vue-next';
+import * as Reka from 'reka-ui';
 import * as files from '../app/lib/files';
 import * as selection from '../app/lib/file-selection';
 import * as diff from '../app/lib/diff';
@@ -18,7 +19,7 @@ function component(name: string) {
   const { descriptor } = parse(readFileSync(`app/components/${name}.vue`, 'utf8'));
   const compiled = compileScript(descriptor, { id: name, inlineTemplate: true });
   const exports: any = {};
-  const modules: Record<string, unknown> = { vue: Vue, 'lucide-vue-next': Icons,
+  const modules: Record<string, unknown> = { vue: Vue, 'lucide-vue-next': Icons, 'reka-ui': Reka,
     './FileTypeIcon.vue': { default: Vue.defineComponent(() => () => Vue.h('img')) },
     '~/lib/files': files, '~/lib/file-selection': selection, '~/lib/diff': diff,
     '~/lib/diff-window': windowing, '~/lib/diff-files': statuses, '~/lib/diff-geometry': geometry, '~/lib/diff-session': session,
@@ -27,11 +28,12 @@ function component(name: string) {
     (name: string) => modules[name], exports);
   return exports.default;
 }
-function mount(name: string, props: Record<string, unknown>) {
+function mount(name: string, props: Record<string, unknown>, compactMode = false) {
   const host = document.createElement('div');
   host.className = 'file-list';
   document.body.append(host);
   const app = Vue.createApp(component(name), props);
+  app.provide("compactMode", Vue.ref(compactMode));
   for (const name of ['AppButton', 'AppCodeSurface', 'ContextMenu', 'DiffFileNavigator', 'DiffOverview', 'ImageDiff'])
     app.component(name, { setup: (_, { slots, expose }) => { expose({ close: () => {} }); return () => Vue.h(name === 'AppButton' ? 'button' : 'div', slots.default?.()); } });
   app.mount(host);
@@ -109,16 +111,19 @@ it('shows an empty diff state without hiding loading or file metadata', async ()
   }
 });
 
-it('windows 5000 files and keeps the last file reachable by keyboard', async () => {
-  const { host, stop } = mount('FileList', { files: Array.from({ length: 5000 }, (_, i) => ({ path: `file-${i}`, index: ' ', worktree: 'M', conflict: false })), tree: false, selected: '', mode: 'working' });
+it.each([false, true])('keeps all 5000 files reachable by keyboard (compact: %s)', async (compactMode) => {
+  const { host, stop } = mount('FileList', { files: Array.from({ length: 5000 }, (_, i) => ({ path: `file-${i}`, index: ' ', worktree: 'M', conflict: false })), tree: false, selected: '', mode: 'working' }, compactMode);
   try {
     Object.defineProperty(host, 'clientHeight', { value: 400 });
     const list = host.querySelector('ul')!;
-    list.getBoundingClientRect = () => new DOMRect(0, -host.scrollTop, 300, 125000);
+    const rowHeight = compactMode ? 20 : 25;
+    expect(list.style.getPropertyValue('--file-row-height')).toBe(`${rowHeight}px`);
+    list.getBoundingClientRect = () => new DOMRect(0, -host.scrollTop, 300, 5000 * rowHeight);
     expect(host.querySelectorAll('[data-path]').length).toBeLessThan(60);
     host.querySelector('button')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
     await Vue.nextTick(); await Vue.nextTick();
     expect(document.activeElement?.closest<HTMLElement>('[data-path]')?.dataset.path).toBe('file-4999');
+    expect(host.scrollTop).toBe(5000 * rowHeight - 400);
     expect(host.querySelectorAll('[data-path]').length).toBeLessThan(60);
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
     await Vue.nextTick(); await Vue.nextTick();
@@ -139,6 +144,8 @@ it('cancels obsolete large-diff workers and renders only the latest result', asy
   const host = document.createElement('div');
   const app = Vue.createApp({ setup: () => () => Vue.h(componentValue, props) });
   const componentValue = component('DiffViewer');
+  const compactMode = Vue.ref(false);
+  app.provide('compactMode', compactMode);
   for (const name of ['AppButton', 'AppCodeSurface', 'ContextMenu', 'DiffFileNavigator', 'DiffOverview', 'ImageDiff'])
     app.component(name, { setup: (_, { slots, expose }) => { expose({ close: () => {} }); return () => Vue.h(name === 'AppButton' ? 'button' : 'div', slots.default?.()); } });
   app.mount(host);
@@ -149,12 +156,20 @@ it('cancels obsolete large-diff workers and renders only the latest result', asy
     const receive = session.createDiffSession();
     old.onmessage!({ data: receive(old.postMessage.mock.calls[0]![0]) });
     await Vue.nextTick();
-    (host.querySelector('[aria-label="Increase diff font size"]') as HTMLButtonElement).click();
+    Array.from(host.querySelectorAll('button')).find(button => button.textContent.trim() === 'View options')!.click();
+    await Vue.nextTick();
+    document.querySelector<HTMLButtonElement>('[aria-label="Increase diff font size"]')!.click();
     await Vue.nextTick();
     expect(workers.filter(worker => worker.url.pathname.includes('geometry'))).toHaveLength(1);
     expect(old.postMessage.mock.lastCall![0].text).toBeUndefined();
     old.onmessage!({ data: receive(old.postMessage.mock.lastCall![0]) });
     await Vue.nextTick();
+    const normalRowHeight = old.postMessage.mock.lastCall![0].rowHeight;
+    compactMode.value = true;
+    await Vue.nextTick();
+    expect(old.postMessage.mock.lastCall![0].rowHeight).toBe(normalRowHeight - 6);
+    expect(old.postMessage.mock.lastCall![0].hunkHeadingHeight).toBe(28);
+    expect(host.querySelector<HTMLElement>('.diff-view')?.style.getPropertyValue('--diff-row-height')).toBe(`${normalRowHeight - 6}px`);
     props.text = 'latest file';
     await Vue.nextTick();
     expect(old.terminate).toHaveBeenCalled();
@@ -162,7 +177,7 @@ it('cancels obsolete large-diff workers and renders only the latest result', asy
     await Vue.nextTick();
     expect(host.textContent).toContain('latest file');
     expect(host.textContent).not.toContain('obsolete file');
-  } finally { app.unmount(); vi.unstubAllGlobals(); }
+  } finally { app.unmount(); localStorage.removeItem('gitgoblin.diffFontSize'); vi.unstubAllGlobals(); }
 });
 
 it('toggles JSON formatting on both sides and in unified view', async () => {
@@ -170,18 +185,24 @@ it('toggles JSON formatting on both sides and in unified view', async () => {
   const next = '{"items":[1,2]}';
   const text = ['diff --git a/a.json b/a.json', '--- a/a.json', '+++ b/a.json', '@@ -1 +1 @@', '-' + previous, '+' + next].join('\n');
   const { host, stop } = mount('DiffViewer', { text, mode: 'working' });
-  const click = (label: string) => Array.from(host.querySelectorAll('button')).find(button => button.textContent.trim() === label)!.click();
+  const click = (label: string, root: ParentNode = host) => Array.from(root.querySelectorAll('button')).find(button => button.textContent.trim() === label)!.click();
   try {
     await Vue.nextTick();
-    click('Format JSON');
+    click('View options');
+    await Vue.nextTick();
+    click('Format JSON', document.body);
+    click('View options');
+    await Vue.nextTick();
     for (const layout of ['Side by side', 'Unified']) {
       click(layout);
       await Vue.nextTick();
       expect(host.querySelector('.delete code')?.textContent).toBe('{\n  "id": 9007199254740993,\n  "id": 0\n}');
       expect(host.querySelector('.add code')?.textContent).toBe(JSON.stringify(JSON.parse(next), null, 2));
     }
-    click('Format JSON');
+    click('View options');
+    await Vue.nextTick();
+    click('Format JSON', document.body);
     await Vue.nextTick();
     expect(host.querySelector('.delete code')?.textContent).toBe(previous);
-  } finally { stop(); }
+  } finally { stop(); localStorage.removeItem('gitgoblin.diffLayout'); }
 });

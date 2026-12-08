@@ -5,6 +5,7 @@ export interface ContextMenuItem {
   disabledReason?: string;
   separatorBefore?: boolean;
   danger?: boolean;
+  restoreFocus?: boolean;
   run: () => unknown;
 }
 export interface ContextMenuHandle {

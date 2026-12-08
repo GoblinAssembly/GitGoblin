@@ -7,6 +7,26 @@ import { git } from '../app/lib/native';
 vi.mock('vue', async original => ({ ...await original<typeof import('vue')>(), onMounted: vi.fn(), onUnmounted: vi.fn() }));
 vi.mock('../app/lib/native', () => ({ desktop: () => true, git: vi.fn(), invoke: vi.fn() }));
 
+it.each([false, true])('keeps the reviewed file selected after a hunk move (remaining changes: %s)', async remaining => {
+  const file = { path: 'reviewed.txt', index: ' ', worktree: 'M', conflict: false };
+  const other = { ...file, path: 'other.txt' };
+  vi.mocked(git).mockImplementation(async request => {
+    if (request.action === 'status') return [other, { ...file, index: 'M', worktree: remaining ? 'M' : ' ' }];
+    if (request.action === 'diff') return { text: request.mode, fingerprint: 'fresh' };
+    return 'Selected changes staged';
+  });
+  const scope = effectScope();
+  const w = scope.run(() => useWorkbench())!;
+  try {
+    w.repo.value = demoSnapshot.root;
+    w.snapshot.value = { ...demoSnapshot, files: [other, file] };
+    w.selected.value = file.path;
+    await w.mutate('patch', { path: file.path, mode: 'working', fingerprint: 'reviewed' });
+    expect(w.selected.value).toBe(file.path);
+    expect(w.mode.value).toBe(remaining ? 'working' : 'staged');
+  } finally { scope.stop(); }
+});
+
 it('does not hold the next staging action behind speculative diff reads', async () => {
   const files = ['first.txt', 'next.txt', 'offscreen.txt'].map(path => ({ path, index: ' ', worktree: 'M', conflict: false }));
   let release!: () => void;
@@ -82,6 +102,22 @@ it.each(['working', 'staged'])('updates an unreviewed %s file without loading it
   await w.stageFiles(['unreviewed.txt'], mode);
   expect(vi.mocked(git).mock.calls.map(([request]) => request.action)).toEqual([mode === 'staged' ? 'unstage' : 'stage', 'status']);
   scope.stop();
+});
+
+it.each(['working', 'staged'])('sends the reviewed fingerprint when moving a whole file from the %s diff', async mode => {
+  vi.mocked(git).mockImplementation(async request => request.action === 'status' ? [] : 'Index updated');
+  const scope = effectScope();
+  const w = scope.run(() => useWorkbench())!;
+  try {
+    w.repo.value = demoSnapshot.root;
+    w.snapshot.value = { ...demoSnapshot, files: [] };
+    vi.mocked(git).mockClear();
+    await w.stageFiles(['reviewed.txt'], mode, 'reviewed-version');
+    expect(vi.mocked(git).mock.calls[0]?.[0]).toMatchObject({
+      action: mode === 'staged' ? 'unstage-reviewed' : 'stage-reviewed',
+      path: 'reviewed.txt', fingerprint: 'reviewed-version',
+    });
+  } finally { scope.stop(); }
 });
 
 it('makes the next staging action available while the next file diff is still loading', async () => {

@@ -1,5 +1,28 @@
 import { expect, it } from 'vitest';
-import { clampSidebarWidth, sidebarKeyboardWidth } from '../app/lib/sidebar';
+import { clampSidebarWidth, restoreSidebarSectionExpansion, restoreSidebarSectionOrder, sidebarKeyboardWidth } from '../app/lib/sidebar';
+
+it('restores saved sidebar sections once and appends missing sections', () => {
+  expect(restoreSidebarSectionOrder(['remotes', null, 'worktrees', 'remotes', 'unknown']))
+    .toEqual(['remotes', 'worktrees', 'branches', 'tags', 'stashes']);
+});
+
+it('restores both expanded and collapsed sections and uses defaults for invalid entries', () => {
+  const saved = JSON.parse(JSON.stringify({ remotes: true, branches: false, tags: "true", unknown: true }));
+  expect(restoreSidebarSectionExpansion(saved)).toEqual({
+    branches: false,
+    worktrees: true,
+    remotes: true,
+    tags: false,
+    stashes: false,
+  });
+  expect(restoreSidebarSectionExpansion(null)).toEqual({
+    branches: true,
+    worktrees: true,
+    remotes: false,
+    tags: false,
+    stashes: false,
+  });
+});
 
 it('bounds stored and dragged widths while keeping room for the workspace', () => {
   expect(clampSidebarWidth(120, 1440)).toBe(220);

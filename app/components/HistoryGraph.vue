@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { GraphRow } from "~/lib/graph";
-defineProps<{ row: GraphRow }>();
+defineProps<{ row: GraphRow; height: number }>();
 const colors = [
   "#d9ac60",
   "#83c8aa",
@@ -15,7 +15,9 @@ const x = (lane: number) => 10 + lane * 12;
   <svg
     class="history-graph"
     :width="Math.max(24, row.width * 12 + 10)"
-    height="22"
+    :height="height"
+    :viewBox="`0 0 ${Math.max(24, row.width * 12 + 10)} 22`"
+    preserveAspectRatio="none"
     aria-label="Commit ancestry"
   >
     <path

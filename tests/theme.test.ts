@@ -33,8 +33,11 @@ it('follows device changes only for System and saves explicit choices', () => {
   expect(document.documentElement.dataset.theme).toBe('midnight');
 });
 it('restores saved choices and ignores invalid stored themes', () => {
-  localStorage.setItem('gitgoblin.theme', 'midnight');
-  expect(mountTheme().state.theme.value).toBe('midnight');
+  mountTheme().state.setTheme('graphite');
+  const { state, change } = mountTheme();
+  expect(state.theme.value).toBe('graphite');
+  change(true);
+  expect(document.documentElement.dataset.theme).toBe('graphite');
   localStorage.setItem('gitgoblin.theme', 'invalid');
   expect(mountTheme().state.theme.value).toBe('system');
 });

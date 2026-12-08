@@ -447,7 +447,7 @@ let followMessages = true;
 let conversationScroll: number | undefined;
 async function scrollToLatest() {
   await nextTick();
-  if (props.visible && followMessages && conversationBody.value)
+  if (!props.example && props.visible && followMessages && conversationBody.value)
     conversationBody.value.scrollTop = conversationBody.value.scrollHeight;
 }
 function trackConversationScroll() {
@@ -948,6 +948,8 @@ onUnmounted(() => {
   chatDisposed = true;
   client.disconnect();
 });
+const conversationPanel = ref<HTMLElement>();
+const conversationAction = ref<HTMLButtonElement>();
 defineExpose({
   syncEnabled, syncError, setThreadSync,
   pair,
@@ -955,7 +957,12 @@ defineExpose({
   connectionError: computed(() => connected.value ? '' : error.value),
   settle,
   newConversation: newChat,
-  focusComposer: () => composer.value?.focus(),
+  focusComposer: () => {
+    const target = composer.value && !composer.value.disabled
+      ? composer.value
+      : conversationAction.value ?? conversationPanel.value;
+    target?.focus();
+  },
   stopAll: async () => {
     for (const t of matchingThreads.value.filter((t) => t.activeRunId))
       await client.stop(t);
@@ -965,6 +972,8 @@ defineExpose({
 <template>
   <section
     id="conversation-panel"
+    ref="conversationPanel"
+    tabindex="-1"
     class="chat-panel border-l-[1px] border-solid border-l-[var(--line)] flex flex-col min-h-0 bg-[var(--bg)] min-w-0 relative  [&_.streaming-label]:inline-flex [&_.streaming-label]:items-center [&_.streaming-label]:gap-[5px] [&_.streaming-label]:ml-[8px] [&_.streaming-label]:text-[var(--fg-secondary)] [font-family:inherit]"
     aria-label="Chat"
   >
@@ -1054,6 +1063,9 @@ defineExpose({
         >
           <MessageSquare :size="26" />
           <p>Open a chat from Chat history, or start a new conversation.</p>
+          <AppButton ref="conversationAction" variant="primary" @click="newChat($event.currentTarget as HTMLButtonElement)">
+            New conversation
+          </AppButton>
         </div>
         <AppButton v-if="turns.length > visibleTurnCount" @click="showEarlierTurns">
           Show earlier messages ({{ turns.length - visibleTurnCount }})
@@ -1212,12 +1224,11 @@ defineExpose({
         Your agents, beside your code.
       </h3>
       <p>
-        Connect T3 Code in Settings to follow conversations, give instructions, and review
-        changes in one place.
+        Connect T3 Code to follow conversations, give instructions, and review changes.
       </p>
-      <small class="[:where(&)]:text-[11px]"
-        >Your Git workspace works independently.</small
-      >
+      <AppButton ref="conversationAction" variant="primary" :disabled="state === 'connecting'" @click="emit('connectT3')">
+        Connect T3 Code
+      </AppButton>
     </div>
     <div
       v-if="error"

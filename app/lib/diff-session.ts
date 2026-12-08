@@ -6,6 +6,7 @@ export interface DiffViewRequest {
   text?: string;
   layout: string;
   rowHeight: number;
+  hunkHeadingHeight?: number;
   fontSize: number;
   selectedFile: string;
   scroll: number;
@@ -29,9 +30,9 @@ export function createDiffSession() {
         prepared = prepareDiff(text);
         settings = '';
       }
-      const next = JSON.stringify([request.layout, request.rowHeight, request.fontSize, request.selectedFile]);
+      const next = JSON.stringify([request.layout, request.rowHeight, request.fontSize, request.selectedFile, request.hunkHeadingHeight]);
       if (next !== settings) {
-        geometry = diffGeometry(text, request.layout, request.rowHeight, request.fontSize, request.selectedFile, prepared);
+        geometry = diffGeometry(text, request.layout, request.rowHeight, request.fontSize, request.selectedFile, prepared, request.hunkHeadingHeight);
         settings = next;
       }
       return { id: request.id, view: diffViewport(geometry, request.scroll, request.height, request.rowHeight) };

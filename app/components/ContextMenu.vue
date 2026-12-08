@@ -15,9 +15,11 @@ const expanded = ref(false),
   items = ref<Item[]>([]);
 const point = ref({ left: "0px", top: "0px" });
 let trigger: HTMLElement | undefined;
+let restoreFocus = true;
 
 function open(event: MouseEvent | KeyboardEvent, actions: Item[]) {
   event.preventDefault();
+  restoreFocus = true;
   trigger = event.currentTarget as HTMLElement;
   if (!trigger.matches("button, [tabindex]"))
     trigger =
@@ -36,6 +38,7 @@ function close() {
 }
 async function choose(item: Item) {
   if (item.disabled) return;
+  restoreFocus = item.restoreFocus !== false;
   close();
   try {
     await item.run();
@@ -60,7 +63,7 @@ defineExpose({ open, close });
         :collision-padding="8"
         :side-offset="0"
         class="sidebar-context-menu z-[160] w-max min-w-[180px] max-w-[min(calc(100vw_-_16px),38rem)] max-h-(--reka-context-menu-content-available-height) overflow-auto rounded-[8px] border border-ui-border bg-ui-menu p-[4px] text-[12px] text-ui-text shadow-lg"
-        @close-auto-focus.prevent="trigger?.focus({ preventScroll: true })"
+        @close-auto-focus.prevent="restoreFocus && trigger?.focus({ preventScroll: true })"
       >
         <template v-for="item in items" :key="item.label">
           <ContextMenuSeparator

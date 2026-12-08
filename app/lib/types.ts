@@ -1,3 +1,5 @@
+export type GitToolbarPosition = 'left' | 'right' | 'above';
+
 export interface WorkspaceNotice {
   kind: "success" | "error" | "warning" | "info";
   message: string;
@@ -51,6 +53,7 @@ export interface GitRequest {
   action: string;
   path?: string;
   target?: string;
+  expectedBranch?: string;
   text?: string;
   mode?: string;
   fingerprint?: string;

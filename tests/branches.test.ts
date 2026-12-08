@@ -1,6 +1,15 @@
 import { expect, it } from "vitest";
-import { branchTree, comparisonBase } from "../app/lib/branches";
+import { branchTree, comparisonBase, remoteBranchTree } from "../app/lib/branches";
 import { demoSnapshot } from "../app/lib/demo";
+
+it("shows configured remotes with no fetched branches and groups slash-named remotes", () => {
+  const ref = { name: "refs/remotes/team/upstream/feature/topic", id: "tip", current: false, upstream: "" };
+  const nodes = remoteBranchTree([ref], ["team", "team/upstream", "empty"]);
+  expect(nodes.map(node => node.remote)).toEqual(["empty", "team", "team/upstream"]);
+  expect(nodes[0]!.children).toEqual([]);
+  expect(nodes[1]!.children).toEqual([]);
+  expect(nodes[2]!.children[0]!.children[0]!.branch).toBe(ref);
+});
 
 it("uses an existing comparison branch across repositories", () => {
   const snapshot = {

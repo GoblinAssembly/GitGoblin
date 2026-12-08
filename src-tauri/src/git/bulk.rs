@@ -50,6 +50,15 @@ fn index_git(repo: &Path, gitdir: &Path, index: &Path, worktree: &Path, args: &[
 }
 
 pub(super) fn update(repo: &Path, files: &[BulkFile], stage: bool) -> Result<(), String> {
+    update_index(repo, files, stage, None)
+}
+
+pub(super) fn update_reviewed(repo: &Path, request: &Request, stage: bool) -> Result<(), String> {
+    let file = BulkFile { path: request.path.clone(), fingerprint: String::new() };
+    update_index(repo, &[file], stage, Some(request))
+}
+
+fn update_index(repo: &Path, files: &[BulkFile], stage: bool, reviewed: Option<&Request>) -> Result<(), String> {
     let canonical = fs::canonicalize(repo).map_err(|e| e.to_string())?;
     let repo = canonical.as_path();
     if files.is_empty() { return Err("Choose files to update.".into()); }
@@ -61,6 +70,7 @@ pub(super) fn update(repo: &Path, files: &[BulkFile], stage: bool) -> Result<(),
     let gitdir = PathBuf::from(git(repo, &["rev-parse", "--absolute-git-dir"])?.trim());
     let index = repo.join(git(repo, &["rev-parse", "--git-path", "index"])?.trim());
     let mut lock = IndexLock::acquire(&index)?;
+    if let Some(request) = reviewed { check_fingerprint(repo, request)?; }
     let prepared = tempfile::NamedTempFile::new_in(&gitdir).map_err(|e| e.to_string())?.into_temp_path();
     if index.exists() { fs::copy(&index, &prepared).map_err(|e| e.to_string())?; }
     else {
@@ -104,5 +114,6 @@ pub(super) fn update(repo: &Path, files: &[BulkFile], stage: bool) -> Result<(),
             index_git(repo, &gitdir, &prepared, repo, &["update-index", "--force-remove", "-z", "--stdin"], Some(&paths))?;
         }
     }
+    if let Some(request) = reviewed { check_fingerprint(repo, request)?; }
     lock.commit(&prepared, &index)
 }

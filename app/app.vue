@@ -6,9 +6,14 @@ import {
   PopoverPortal,
   PopoverRoot,
   PopoverTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuTrigger,
 } from "reka-ui";
 import { version as appVersion } from "../package.json";
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch, nextTick, provide } from "vue";
 import {
   GitBranch,
   GitPullRequest,
@@ -24,6 +29,7 @@ import {
   Plus,
   Minus,
   ArrowDownToLine,
+  CloudDownload,
   ArrowUpFromLine,
   RefreshCw,
   Search,
@@ -37,7 +43,6 @@ import {
   Archive,
   Brush,
   Globe,
-  MoreHorizontal,
   Circle,
   ArrowUp,
   ArrowDown,
@@ -51,7 +56,7 @@ import {
 } from "lucide-vue-next";
 import { useWorkbench } from "~/composables/useWorkbench";
 import { useTheme } from "~/composables/useTheme";
-import { branchTree } from "~/lib/branches";
+import { branchTree, remoteBranchTree as groupRemoteBranches } from "~/lib/branches";
 import {
   closeChatTab,
   moveChatTab,
@@ -66,7 +71,10 @@ import {
   defaultSidebarWidth,
   maxSidebarWidth,
   minSidebarWidth,
+  restoreSidebarSectionExpansion,
+  restoreSidebarSectionOrder,
   sidebarKeyboardWidth,
+  type SidebarSection,
 } from "~/lib/sidebar";
 import type {
   Commit,
@@ -74,12 +82,21 @@ import type {
   T3Project,
   GitRequest,
   GitRef,
+  GitToolbarPosition,
   WorkspaceNotice,
 } from "~/lib/types";
 const developmentBuild = import.meta.env.DEV;
 const w = useWorkbench();
 const selectedPr = ref<PullRequest>();
 const { theme, error: themeError, setTheme } = useTheme();
+const compactMode = ref(false);
+const showRepositoryTabs = ref(false);
+const repositoryTabOrder = ref<string[]>([]);
+const sidebarSectionOrder = ref(restoreSidebarSectionOrder());
+const doubleClickBranchCheckout = ref(false);
+const gitToolbarPosition = ref<GitToolbarPosition>("right");
+provide("compactMode", compactMode);
+useHead(() => ({ htmlAttrs: { "data-density": compactMode.value ? "compact" : undefined } }));
 const settingsOpen = ref(false);
 const settingsCategory = ref("appearance");
 const {
@@ -97,6 +114,7 @@ const {
   view,
   search,
   busy,
+  refreshing,
   error,
   notice,
   example,
@@ -136,14 +154,18 @@ function dismissToast() {
 }
 watch([toast, toastHovered, toastFocused], ([current, hovered, focused], _, onCleanup) => {
   if (!current || current.pending || hovered || focused) return;
+  if (current.kind === "error" || current.kind === "warning") return;
   const timeout = setTimeout(dismissToast, 5000);
   onCleanup(() => clearTimeout(timeout));
 });
 const filesAsTree = ref(true);
 const preferredSidebarWidth = ref(defaultSidebarWidth);
+const preferredChatWidth = ref<number>();
 const sidebarViewport = ref(1280);
 const preferredFilesWidth = ref<number>();
 const preferredDetailsHeight = ref<number>();
+const historyTab = ref("commit");
+const commitHistory = ref<{ revealCommit: (id: string) => void }>();
 const workspace = ref<HTMLElement>();
 const workspaceSize = ref({ width: 800, height: 700 });
 let workspaceObserver: ResizeObserver | undefined;
@@ -156,21 +178,26 @@ const filesWidth = computed(() =>
     : Math.max(180, Math.min(maxFilesWidth.value, preferredFilesWidth.value)),
 );
 const maxDetailsHeight = computed(() =>
-  Math.max(170, workspaceSize.value.height - 250),
+  Math.max(170, workspaceSize.value.height - 215),
 );
-const detailsHeight = computed(() =>
-  preferredDetailsHeight.value === undefined
-    ? undefined
-    : Math.max(
-        170,
-        Math.min(maxDetailsHeight.value, preferredDetailsHeight.value),
-      ),
-);
+const detailsHeight = computed(() => {
+  const height = preferredDetailsHeight.value ?? (historyTab.value === "changes"
+    ? Math.round(workspaceSize.value.height * 0.58)
+    : undefined);
+  return height === undefined ? undefined : Math.max(170, Math.min(maxDetailsHeight.value, height));
+});
 const resizingSidebar = ref(false);
 const sidebarRoom = sidebarViewport;
 const sidebarWidth = computed(() =>
-  clampSidebarWidth(preferredSidebarWidth.value, sidebarRoom.value),
+  clampSidebarWidth(
+    compactMode.value && preferredSidebarWidth.value === defaultSidebarWidth
+      ? 230
+      : preferredSidebarWidth.value,
+    sidebarRoom.value,
+  ),
 );
+const maxChatWidth = computed(() => Math.max(300, Math.min(560, sidebarViewport.value - 590)));
+const chatWidth = computed(() => Math.max(300, Math.min(maxChatWidth.value, preferredChatWidth.value ?? 360)));
 let sidebarPointer: number | undefined,
   sidebarStartX = 0,
   sidebarStartWidth = 0;
@@ -232,6 +259,12 @@ function resetSidebarWidth() {
   saveSidebarWidth();
 }
 const repositoryMenuOpen = ref(false);
+watch(showRepositoryTabs, (show) => {
+  if (show) repositoryMenuOpen.value = false;
+  try {
+    localStorage.setItem("gitgoblin.repositoryTabs", String(show));
+  } catch { /* The preference remains usable for this session. */ }
+});
 const renamePath = ref(""),
   renameName = ref("");
 const renameInput = ref<HTMLInputElement>();
@@ -278,6 +311,13 @@ async function switchBranch(branch: GitRef) {
     /* The workbench displays Git's error, including local-change protection. */
   }
 }
+async function showBranchCommits(branch: GitRef) {
+  historyTab.value = "commit";
+  await w.showBranchTip(branch.id);
+  await nextTick();
+  if (view.value === "history" && selectedCommit.value?.id === branch.id)
+    commitHistory.value?.revealCommit(branch.id);
+}
 const branchRenameInput = ref<HTMLInputElement>();
 const branchRenameSource = ref<GitRef>();
 let branchRenameRepo = "";
@@ -316,11 +356,7 @@ function branchMenu(event: MouseEvent | KeyboardEvent, branch: GitRef) {
           {
             label: "Compare with working tree",
             disabled: busy.value || example.value,
-            run: () => {
-              base.value = target;
-              mode.value = "branch";
-              view.value = "changes";
-            },
+            run: () => w.compareBranch(target),
           },
         ]
       : []),
@@ -339,6 +375,7 @@ function branchMenu(event: MouseEvent | KeyboardEvent, branch: GitRef) {
       { target },
       branch.current,
     ),
+    actionItem("Interactive rebase from here…", "rebase", { target }, branch.current),
     {
       ...actionItem("Create branch here…", "branch-create", { target }),
       separatorBefore: true,
@@ -417,6 +454,16 @@ function worktreeMenu(event: MouseEvent | KeyboardEvent, path: string) {
   ]);
 }
 
+function sectionGitMenu(event: MouseEvent | KeyboardEvent, action: string) {
+  sidebarMenu.value?.open(event, [actionItem(definitions[action]!.title, action)]);
+}
+function remoteMenu(event: MouseEvent | KeyboardEvent, name: string) {
+  sidebarMenu.value?.open(event, [
+    actionItem("Add remote…", "remote-add"),
+    { ...actionItem("Remove remote…", "remote-remove", { target: name }), danger: true },
+    { ...copyItem("Copy remote name", name), separatorBefore: true },
+  ]);
+}
 function tagMenu(event: MouseEvent | KeyboardEvent, tag: GitRef) {
   const name = tag.name.replace("refs/tags/", "");
   sidebarMenu.value?.open(event, [
@@ -459,8 +506,13 @@ function commitMenu(event: MouseEvent | KeyboardEvent, commit: Commit) {
       }),
       separatorBefore: true,
     },
-    actionItem("Cherry-pick commit…", "cherry-pick", { target: commit.id }),
+    actionItem("Create tag here…", "tag-create", { target: commit.id }),
+    {
+      ...actionItem("Cherry-pick commit…", "cherry-pick", { target: commit.id }),
+      separatorBefore: true,
+    },
     actionItem("Revert commit…", "revert", { target: commit.id }),
+    actionItem("Interactive rebase after this commit…", "rebase", { target: commit.id }),
     {
       ...actionItem("Reset current branch to here…", "reset", {
         target: commit.id,
@@ -538,7 +590,7 @@ const chatVisible = computed({
 const sidebarScroll = ref<HTMLElement>();
 const sidebarPositions = { git: 0, chat: 0 };
 watch(workspaceMode, (mode) => {
-  menu.value = false;
+  quickLaunchOpen.value = false;
   sidebarMenu.value?.close();
   repositoryMenuOpen.value = false;
   try {
@@ -566,22 +618,25 @@ const context = ref(""),
     stopAll: () => Promise<void>;
     focusComposer: () => void;
   }>(),
-  menu = ref(false);
+  quickLaunchOpen = ref(false);
 const commitMessages = ref<Record<string, string>>({});
+let commitDialogRepo = "";
 const commitMessage = computed({
   get: () => commitMessages.value[normalized(repo.value)] || "",
   set: (message: string) => {
     commitMessages.value[normalized(repo.value)] = message;
   },
 });
-const canCommit = computed(
-  () =>
-    !busy.value &&
-    !example.value &&
-    !!staged.value.length &&
-    !!commitMessage.value.trim() &&
-    !snapshot.value?.files.some((file) => file.conflict),
-);
+const commitBlocker = computed(() => {
+  if (example.value) return "Open a local repository to commit changes.";
+  if (busy.value) return "Wait for the current Git operation to finish.";
+  const conflicts = snapshot.value?.files.filter((file) => file.conflict).length;
+  if (conflicts) return conflicts === 1 ? "Resolve the conflicting file first." : `Resolve ${conflicts} conflicting files first.`;
+  if (!staged.value.length) return "Stage at least one file to commit.";
+  if (!commitMessage.value.trim()) return "Enter a commit message.";
+  return "";
+});
+const canCommit = computed(() => !commitBlocker.value);
 const threads = ref<T3Thread[]>([]),
   projects = ref<T3Project[]>([]),
   t3Connected = ref(false);
@@ -603,11 +658,33 @@ watch([threads, hideSnoozed, snoozeClock], (_, __, cleanup) => {
     cleanup(() => clearTimeout(timer));
   }
 });
-watch([hideSnoozed, autoCloseSettled], ([hide, close]) => {
+watch([hideSnoozed, autoCloseSettled, compactMode], ([hide, close, compact]) => {
   try {
     localStorage.setItem("gitgoblin.hideSnoozed", String(hide));
     localStorage.setItem("gitgoblin.autoCloseSettled", String(close));
+    localStorage.setItem("gitgoblin.compactMode", String(compact));
   } catch { /* Preferences remain usable for this session. */ }
+});
+watch(doubleClickBranchCheckout, (enabled) => {
+  try {
+    localStorage.setItem("gitgoblin.doubleClickBranchCheckout", String(enabled));
+  } catch { /* The preference remains usable for this session. */ }
+});
+watch(gitToolbarPosition, (position) => {
+  quickLaunchOpen.value = false;
+  try {
+    localStorage.setItem("gitgoblin.gitToolbarPosition", position);
+  } catch { /* The toolbar stays in place for this session. */ }
+});
+watch(sidebarSectionOrder, (order) => {
+  try {
+    localStorage.setItem("gitgoblin.sidebarSectionOrder", JSON.stringify(order));
+  } catch { /* The sidebar order remains available for this session. */ }
+});
+watch(repositoryTabOrder, (order) => {
+  try {
+    localStorage.setItem("gitgoblin.repositoryTabOrder", JSON.stringify(order));
+  } catch { /* Tab ordering remains available for this session. */ }
 });
 const chatTabs = ref(restoreChatTabs(null));
 const selectedThreadId = computed(() => chatTabs.value.selected);
@@ -736,10 +813,28 @@ const normalized = (value: string) =>
 const repoName = computed(() =>
   w.repositoryName(snapshot.value?.repositoryRoot || repo.value),
 );
+const activeRepository = computed(() => normalized(snapshot.value?.repositoryRoot || repo.value));
+const repositoryTabs = computed(() => {
+  const tabs = new Map<string, string>();
+  for (const path of [...recent.value, ...favorites.value, snapshot.value?.repositoryRoot || repo.value]) {
+    if (path) tabs.set(normalized(path), path);
+  }
+  return [...tabs].map(([id, path]) => ({ id, path, name: w.repositoryName(path), favorite: w.isFavorite(path) }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
+});
+const worktreeName = computed(() => repo.value.replaceAll("\\", "/").split("/").filter(Boolean).at(-1));
+const detachedHead = computed(() => snapshot.value?.branch === "Detached HEAD");
 const localBranches = computed(
   () =>
     snapshot.value?.refs.filter((r) => r.name.startsWith("refs/heads/")) || [],
 );
+const commitsToPull = computed(() => {
+  const current = localBranches.value.find((branch) => branch.current);
+  return !example.value && current?.upstream && !current.upstreamGone ? current.behind ?? 0 : 0;
+});
+const pullLabel = computed(() => commitsToPull.value > 0
+  ? `Pull ${commitsToPull.value} ${commitsToPull.value === 1 ? "commit" : "commits"}`
+  : "Pull changes");
 const remoteBranches = computed(
   () =>
     snapshot.value?.refs.filter((r) => r.name.startsWith("refs/remotes/")) ||
@@ -760,7 +855,7 @@ const pushBranches = computed(() =>
   }),
 );
 const remoteBranchTree = computed(() =>
-  branchTree(remoteBranches.value, "refs/remotes/"),
+  groupRemoteBranches(remoteBranches.value, pushRemotes.value.map(remote => remote.value)),
 );
 const tags = computed(
   () =>
@@ -789,7 +884,6 @@ const deletions = computed(
       .split("\n")
       .filter((l) => l.startsWith("-") && !l.startsWith("---")).length,
 );
-const historyTab = ref("commit");
 const fileGroups = computed(() =>
   mode.value === "branch"
     ? [{ mode: "branch", label: "Branch changes", files: currentFiles.value }]
@@ -802,17 +896,25 @@ function selectFile(path: string, group: string) {
   mode.value = group;
   selected.value = path;
 }
+const reviewScrollPositions = new Map<string, number>();
+const reviewScrollKey = computed(() => JSON.stringify([
+  example.value, normalized(repo.value), mode.value === "branch" ? base.value : null, selected.value,
+]));
+function rememberReviewScroll(key: string, position: number) {
+  reviewScrollPositions.set(key, position);
+}
 watch(repo, () => {
+  quickLaunchOpen.value = false;
   selectedPr.value = undefined;
   if (view.value === "pull-request") view.value = "changes";
 });
-const sections = ref<Record<string, boolean>>({
-  branches: true,
-  worktrees: true,
-  remotes: false,
-  tags: false,
-  stashes: false,
-});
+const sections = ref(restoreSidebarSectionExpansion());
+function toggleSidebarSection(section: SidebarSection) {
+  sections.value[section] = !sections.value[section];
+  try {
+    localStorage.setItem("gitgoblin.sidebarSectionExpansion", JSON.stringify(sections.value));
+  } catch { /* The sidebar still works when storage is unavailable. */ }
+}
 const dialog = ref(""),
   dialogTitle = ref(""),
   dialogDescription = ref(""),
@@ -1084,6 +1186,31 @@ const definitions: Record<
     fields: [{ key: "text", label: "Commit message" }],
   },
 };
+const quickLaunchCommands = computed<SidebarItem[]>(() => {
+  const commands: SidebarItem[] = [
+    { label: "Open repository…", disabled: busy.value, run: () => chooseRepository() },
+  ];
+  if (!snapshot.value) return commands;
+  commands.push({ label: "Refresh repository", disabled: busy.value || refreshing.value, run: () => w.refresh(true) });
+  commands.push({ label: "Review local cleanup…", disabled: busy.value || example.value, run: reviewCleanup });
+  const commit = view.value === "history" ? selectedCommit.value?.id : undefined;
+  for (const action of ["fetch", "pull", "push", "branch-create", "branch-delete", "merge",
+    "rebase-onto", "rebase", "cherry-pick", "revert", "reset", "tag-create", "tag-push",
+    "tag-delete", "stash-save", "stash-apply", "stash-drop", "remote-add", "remote-remove"]) {
+    const preset: Record<string, string> = commit && ["branch-create", "rebase", "cherry-pick", "revert", "reset", "tag-create"].includes(action)
+      ? { target: commit }
+      : {};
+    commands.push(actionItem(definitions[action]!.title, action, preset));
+  }
+  return commands;
+});
+async function runQuickLaunch(command: SidebarItem) {
+  quickLaunchOpen.value = false;
+  await nextTick();
+  try { await command.run(); }
+  catch (e) { error.value = String(e); }
+}
+
 function selectPushBranch(name: string) {
   const branch = localBranches.value.find((ref) => ref.name === `refs/heads/${name}`);
   const upstream = pushRemotes.value.find(({ value }) => value === branch?.upstreamRemote);
@@ -1131,7 +1258,7 @@ const branchRenameReady = computed(() => {
   return Boolean(name && name !== values.value.target);
 });
 function ask(action: string, preset: Record<string, string> = {}) {
-  menu.value = false;
+  quickLaunchOpen.value = false;
   const definition = definitions[action];
   if (!definition) return;
   dialog.value = action;
@@ -1201,6 +1328,9 @@ async function executeDialog() {
         .join("\n");
     const action = dialog.value;
     const root = normalized(repo.value);
+    if (action === "commit" && root !== commitDialogRepo) {
+      throw new Error("The active worktree changed. Close this dialog and review staged changes again.");
+    }
     if (action === "branch-rename") {
       if (!branchRenameReady.value) return;
       if (repo.value !== branchRenameRepo) {
@@ -1240,11 +1370,9 @@ async function stopAgents() {
   }
 }
 async function stage() {
-  if (!selected.value) return;
+  if (!selected.value || mode.value === "branch" || diffLoading.value || !diff.value.fingerprint) return;
   try {
-    await w.mutate(mode.value === "staged" ? "unstage" : "stage", {
-      path: selected.value,
-    });
+    await w.stageFiles([selected.value], mode.value, diff.value.fingerprint);
   } catch {}
 }
 async function toggleFileStage(
@@ -1294,6 +1422,7 @@ async function toggleSelectedFiles(paths: string[], group: string) {
   }
 }
 async function patch(text: string) {
+  if (busy.value || mode.value === "branch" || !diff.value.fingerprint) return;
   try {
     await w.mutate("patch", {
       path: selected.value,
@@ -1304,15 +1433,17 @@ async function patch(text: string) {
   } catch {}
 }
 async function commit() {
-  if (!canCommit.value) return;
+  if (!canCommit.value || !snapshot.value) return;
+  const text = commitMessage.value;
+  const expectedBranch = snapshot.value.branch;
   if (activeAgents.value.length) {
-    ask("commit", { text: commitMessage.value });
+    commitDialogRepo = normalized(repo.value);
+    ask("commit", { text, expectedBranch });
     return;
   }
   const root = normalized(repo.value);
-  const text = commitMessage.value;
   try {
-    await w.mutate("commit", { text });
+    await w.mutate("commit", { text, expectedBranch });
     if (commitMessages.value[root] === text) commitMessages.value[root] = "";
   } catch {
     /* Keep the message for retry; the workbench displays Git's error. */
@@ -1378,6 +1509,7 @@ async function openThreadWorktree(path: string, threadId: string) {
     await nextTick();
     if (selectedThreadId.value !== threadId) return;
     selected.value = saved.selected;
+    rememberReviewScroll(reviewScrollKey.value, saved.scroll);
     await w.loadDiff();
     await nextTick();
     if (selectedThreadId.value !== threadId) return;
@@ -1443,6 +1575,12 @@ function keydown(event: KeyboardEvent) {
     settingsOpen.value = true;
     return;
   }
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey &&
+      event.key.toLowerCase() === "p" && !chatVisible.value && !settingsOpen.value && !dialog.value && !conflictOpen.value && !output.value) {
+    event.preventDefault();
+    quickLaunchOpen.value = true;
+    return;
+  }
   if (event.ctrlKey && event.key === "o") {
     event.preventDefault();
     void chooseRepository();
@@ -1454,12 +1592,34 @@ function keydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
     dialog.value = "";
     output.value = "";
-    menu.value = false;
+    quickLaunchOpen.value = false;
   }
 }
 const preventBrowserMenu = (event: Event) => event.preventDefault();
 onMounted(() => {
   try {
+    sidebarSectionOrder.value = restoreSidebarSectionOrder(
+      JSON.parse(localStorage.getItem("gitgoblin.sidebarSectionOrder") || "null"),
+    );
+  } catch { /* Keep the default sidebar order. */ }
+  try {
+    sections.value = restoreSidebarSectionExpansion(
+      JSON.parse(localStorage.getItem("gitgoblin.sidebarSectionExpansion") || "null"),
+    );
+  } catch { /* Keep the default expanded sections. */ }
+  try {
+    const savedOrder = JSON.parse(localStorage.getItem("gitgoblin.repositoryTabOrder") || "[]");
+    if (Array.isArray(savedOrder))
+      repositoryTabOrder.value = [...new Set(savedOrder.filter((id): id is string => typeof id === "string"))];
+  } catch { /* Use the default order when storage is unavailable or invalid. */ }
+  try {
+    compactMode.value = localStorage.getItem("gitgoblin.compactMode") === "true";
+    showRepositoryTabs.value = (localStorage.getItem("gitgoblin.repositoryTabs") ??
+      localStorage.getItem("gitgoblin.compactRepositoryTabs")) === "true";
+    doubleClickBranchCheckout.value = localStorage.getItem("gitgoblin.doubleClickBranchCheckout") === "true";
+    const toolbarPosition = localStorage.getItem("gitgoblin.gitToolbarPosition");
+    if (toolbarPosition === "left") gitToolbarPosition.value = "left";
+    else if (toolbarPosition === "above" || toolbarPosition === "below") gitToolbarPosition.value = "above";
     hideSnoozed.value = localStorage.getItem("gitgoblin.hideSnoozed") !== "false";
     autoCloseSettled.value = localStorage.getItem("gitgoblin.autoCloseSettled") !== "false";
     const savedTabs = localStorage.getItem("gitgoblin.chatTabs");
@@ -1516,7 +1676,7 @@ onUnmounted(() => {
     class="app-shell grid grid-cols-[var(--sidebar)_minmax(0,_1fr)] grid-rows-[var(--titlebar-height)_auto_minmax(0,_1fr)] h-[100dvh] overflow-hidden [&_.badge]:text-[9px] [&_.badge]:bg-[var(--raised)] [&_.badge]:text-[var(--fg-secondary)] [&_.badge]:py-[3px] [&_.badge]:px-[5px] [&_.badge]:rounded-[4px] [&_.graph-line.last]:bottom-[50%] [&.resizing-sidebar]:cursor-col-resize! [&.resizing-sidebar]:select-none! [&.resizing-sidebar_*]:cursor-col-resize! [&.resizing-sidebar_*]:select-none! bg-[var(--chrome)] [--pane-heading-height:56px]"
     :class="[{ 'resizing-sidebar': resizingSidebar }]"
     :style="{
-      '--sidebar': chatVisible ? '0px' : `${sidebarWidth}px`,
+      '--sidebar': `${chatVisible ? chatWidth : sidebarWidth}px`,
       '--files-width': filesWidth === undefined ? undefined : `${filesWidth}px`,
       '--details-height':
         detailsHeight === undefined ? undefined : `${detailsHeight}px`,
@@ -1524,7 +1684,7 @@ onUnmounted(() => {
   >
     <PopoverRoot v-model:open="repositoryMenuOpen"
       ><header
-        class="titlebar h-[var(--titlebar-height)] min-h-[var(--titlebar-height)] col-span-full flex items-center gap-0 p-0 border-b-[1px] border-solid border-b-[var(--line)] bg-[var(--panel)] select-none min-w-0 [&>.toolbar-actions]:shrink-0 [&>.toolbar-actions]:pr-[8px] [&_.toolbar-actions>button]:h-[32px] [&_.toolbar-actions>.menu-anchor>button]:h-[32px] [&>.icon-button]:shrink-0 [&>.icon-button]:mr-[8px] [[data-theme=daylight]_&]:bg-[linear-gradient(110deg,#e5d9f3,var(--chrome)_45%)]"
+        class="titlebar h-[var(--titlebar-height)] min-h-[var(--titlebar-height)] col-span-full flex items-center gap-0 p-0 border-b-[1px] border-solid border-b-[var(--line)] bg-[var(--panel)] select-none min-w-0 [&>.icon-button]:shrink-0 [&>.icon-button]:mr-[8px] [[data-theme=daylight]_&]:bg-[linear-gradient(110deg,#e5d9f3,var(--chrome)_45%)]"
         data-tauri-drag-region="deep"
       >
         <div
@@ -1534,9 +1694,9 @@ onUnmounted(() => {
           <img src="/icon-dark.png" alt="" width="25" height="25" class="brand-logo-dark shrink-0 object-contain [[data-theme=daylight]_&]:hidden" draggable="false" /><strong class="font-bold">GitGoblin</strong>
           <span class="text-[11px] text-[var(--muted)] tabular-nums whitespace-nowrap" :title="`GitGoblin version ${appVersion}`">v{{ appVersion }}</span>
           <span v-if="developmentBuild" class="rounded bg-[var(--warning-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)]">Development</span>
-          <span class="shrink-0 whitespace-nowrap rounded-[4px] border border-[var(--line)] bg-[var(--raised)] ml-[5px] px-[5px] py-[2px] text-[9px] font-normal uppercase tracking-[1.4px] text-[var(--muted)]">Early access</span>
+          <span class="hidden shrink-0 whitespace-nowrap rounded-[4px] border border-[var(--line)] bg-[var(--raised)] ml-[5px] px-[5px] py-[2px] text-[9px] font-normal uppercase tracking-[1.4px] text-[var(--muted)] min-[1150px]:inline">Early access</span>
           <nav
-            class="workspace-modes grid w-[164px] shrink-0 grid-cols-[70px_minmax(0,1fr)] gap-[4px] mt-0 mr-0 mb-0 ml-[12px] p-[3px] bg-[var(--bg)] border-solid border-[var(--line)] [&>button]:min-w-0 [&>button]:justify-center [&>button]:gap-[4px] [&>button]:py-0 [&>button]:px-[7px] [&>button]:text-[var(--muted)] [&>button]:rounded-[6px] [&>button]:text-[12px] [&>button[aria-pressed='true']]:bg-[var(--selection)] h-[32px] border-0 rounded-[7px] [&>button[aria-pressed='true']]:text-[var(--accent)] [&>button[aria-pressed='true']]:shadow-none"
+            class="workspace-modes grid w-[164px] shrink-0 grid-cols-[70px_minmax(0,1fr)] gap-[4px] mt-0 mr-0 mb-0 ml-[12px] p-[3px] bg-[var(--bg)] border-solid border-[var(--line)] [&>button]:min-w-0 [&>button]:justify-center [&>button]:gap-[4px] [&>button]:py-0 [&>button]:px-[7px] [&>button]:text-[var(--muted)] [&>button]:rounded-[6px] [&>button]:text-[12px] [&>button[aria-pressed='true']]:bg-[var(--selection)] h-[32px] border-0 rounded-[7px] [&>button[aria-pressed='true']]:text-[var(--fg)] [&>button[aria-pressed='true']]:shadow-none"
             aria-label="Workspace mode"
           >
             <AppButton
@@ -1553,33 +1713,31 @@ onUnmounted(() => {
             </AppButton>
           </nav>
         </div>
+        <div id="git-toolbar-left" class="contents" />
         <div
-          v-show="!chatVisible"
+          v-if="!chatVisible && !showRepositoryTabs"
           class="titlebar-context flex items-center gap-[8px] max-w-[35%] min-w-0 h-full py-0 px-[12px] text-[11px] text-[var(--muted)] whitespace-nowrap [&_strong]:text-[var(--fg-secondary)] [&_strong]:font-medium [&_strong]:overflow-hidden [&_strong]:text-ellipsis [&>span:last-child]:overflow-hidden [&>span:last-child]:text-ellipsis"
         >
-          <template v-if="!chatVisible">
-            <PopoverTrigger as-child
-              ><AppButton
-                class="repository-switch min-w-0 h-[32px] py-0 px-[8px] text-[var(--fg-secondary)] [&>strong]:text-[11px]"
-                aria-label="Switch repository"
-                :disabled="busy"
-                :title="repo || 'Switch repository'"
-              >
-                <FolderGit2 :size="15" /><strong>{{
-                  snapshot ? repoName : "Repositories"
-                }}</strong
-                ><ChevronDown :size="12" /></AppButton
-            ></PopoverTrigger>
-            <template v-if="snapshot"
-              ><span class="context-divider text-[var(--muted)]">/</span
-              ><GitBranch :size="13" /><span :title="snapshot.branch">{{
-                snapshot.branch
-              }}</span></template
+          <PopoverTrigger as-child>
+            <AppButton
+              class="repository-switch min-w-0 h-[32px] py-0 px-[8px] text-[var(--fg-secondary)] [&>strong]:text-[11px]"
+              aria-label="Switch repository"
+              :disabled="busy"
+              :title="repo || 'Switch repository'"
             >
+              <FolderGit2 :size="15" />
+              <strong>{{ snapshot ? repoName : "Repositories" }}</strong>
+              <ChevronDown :size="12" />
+            </AppButton>
+          </PopoverTrigger>
+          <template v-if="snapshot">
+            <span class="context-divider hidden text-[var(--muted)] min-[1150px]:inline">/</span>
+            <GitBranch class="hidden min-[1150px]:block" :size="13" />
+            <span class="hidden min-[1150px]:inline" :title="snapshot.branch">{{ snapshot.branch }}</span>
           </template>
         </div>
         <nav
-          v-if="!chatVisible && favorites.length"
+          v-if="!chatVisible && !showRepositoryTabs && favorites.length"
           class="favorite-tabs flex items-center gap-[4px] min-w-0 max-w-[35%] overflow-x-auto [scrollbar-width:thin] [&_button]:shrink-0 [&_button]:h-[32px] [&_button]:max-w-[160px] [&_button]:py-0 [&_button]:px-[10px] [&_button]:rounded-[5px] [&_button]:text-[11px] [&_button]:text-[var(--fg-secondary)] [&_button_span]:overflow-hidden [&_button_span]:text-ellipsis [&_button_span]:whitespace-nowrap [&_button_svg]:shrink-0 [&_button_svg]:text-[var(--warning)] [&_button[aria-current]]:text-[var(--fg)] [&_button[aria-current]]:bg-[var(--hover)] [&_button[aria-current]]:[border-color:var(--line)]"
           aria-label="Favorite repositories"
         >
@@ -1615,13 +1773,14 @@ onUnmounted(() => {
           :activity="chatIndicators"
           :repository-name="w.repositoryName"
           :actions="chatActions"
+          :example="example"
           :disabled="(busy && !w.repositoryLoading.value) || example"
           @error="error = $event"
           @select="selectChat"
           @close="closeChat"
           @move="(id, target) => (chatTabs = moveChatTab(chatTabs, id, target))"
         />
-        <PopoverPortal
+        <PopoverPortal v-if="!showRepositoryTabs"
           ><PopoverContent
             id="repository-menu"
             class="repository-menu z-[120] w-[360px] max-w-[calc(100vw-16px)] max-h-[min(500px,var(--reka-popover-content-available-height))] overflow-auto rounded-[8px] border border-ui-border bg-ui-menu p-[6px] text-ui-muted shadow-xl [&_strong]:text-[12px] [&_strong]:font-medium [&_strong]:text-ui-text [&_small]:text-[10px] [&_small]:text-ui-muted [&_strong]:truncate [&_small]:truncate [&_kbd]:ml-auto [&_>button]:flex [&_>button]:w-full [&_>button]:justify-start [&_>button]:gap-[8px] [&_>button]:px-[10px] [&_>button]:py-[9px]"
@@ -1728,91 +1887,74 @@ onUnmounted(() => {
             </AppHint>
           </PopoverContent></PopoverPortal
         >
-        <div
-          v-if="snapshot && !chatVisible"
-          class="toolbar-actions flex items-center gap-[3px] [&>button]:text-[11px] [&>button]:text-[var(--fg-secondary)] [&>button]:py-[5px] [&>button]:px-[8px] [@media(max-width:1400px)]:[&>button>span]:hidden"
-          aria-label="Git actions"
-        >
-          <AppButton title="Preview local cleanup" :disabled="busy || example" @click="reviewCleanup">
-            <Brush :size="15" /><span>Cleanup</span>
-          </AppButton>
-          <AppButton
-            title="Fetch remote changes"
-            :disabled="busy || example"
-            @click="ask('fetch')"
+        <Teleport defer :to="`#git-toolbar-${gitToolbarPosition}`">
+          <div
+            v-if="snapshot && !chatVisible"
+            class="toolbar-actions flex shrink-0 items-center gap-[3px] [&>button]:h-[32px] [&>button]:text-[11px] [&>button]:text-[var(--fg-secondary)] [&>button]:py-[5px] [&>button]:px-[8px]"
+            :class="gitToolbarPosition === 'above' ? 'px-[8px] py-[2px]' : 'pr-[8px] [@media(max-width:1400px)]:[&>button>span]:hidden'"
+            role="group"
+            aria-label="Git actions"
           >
-            <ArrowDownToLine :size="15" /><span>Fetch</span></AppButton
-          ><AppButton
-            title="Pull changes"
-            :disabled="busy || example"
-            @click="ask('pull')"
-          >
-            <ArrowDownToLine :size="15" /><span>Pull</span></AppButton
-          ><AppButton
-            title="Push branch"
-            :disabled="busy || example"
-            @click="ask('push')"
-          >
-            <ArrowUpFromLine :size="15" /><span>Push</span></AppButton
-          ><span
-            class="toolbar-divider h-[17px] w-[1px] bg-[var(--line)] my-0 mx-[5px]"
-          /><AppButton
-            title="Stash changes"
-            :disabled="busy || example"
-            @click="ask('stash-save')"
-          >
-            <Archive :size="15" /><span>Stash</span></AppButton
-          ><AppButton
-            title="Refresh (Ctrl R)"
-            :disabled="busy"
-            @click="w.refresh(true)"
-          >
-            <RefreshCw :size="15" :class="[{ spin: busy }]" />
-          </AppButton>
-          <div class="menu-anchor relative">
-            <AppButton title="More Git operations" @click="menu = !menu">
-              <MoreHorizontal :size="18" />
+            <AppButton aria-label="Cleanup" title="Preview local cleanup" :disabled="busy || example" @click="reviewCleanup">
+              <Brush :size="15" /><span>Cleanup</span>
             </AppButton>
-            <div
-              v-if="menu"
-              class="dropdown absolute z-[20] right-0 top-[35px] w-[200px] max-h-[70vh] overflow-auto bg-[var(--raised)] border-[1px] border-solid border-[var(--line)] shadow-[0_12px_40px_#0008] rounded-[7px] p-[5px] [&_button]:flex [&_button]:w-full [&_button]:justify-start [&_button]:text-[11px] [&_button]:py-[8px] [&_button]:px-[10px]"
+            <AppButton
+              aria-label="Fetch" title="Fetch remote changes"
+              :disabled="busy || example"
+              @click="ask('fetch')"
             >
-              <AppButton
-                v-for="action in [
-                  'branch-create',
-                  'branch-delete',
-                  'merge',
-                  'rebase',
-                  'cherry-pick',
-                  'revert',
-                  'reset',
-                  'tag-create',
-                  'tag-push',
-                  'tag-delete',
-                  'stash-save',
-                  'stash-drop',
-                  'remote-add',
-                  'remote-remove',
-                ]"
-                :key="action"
-                :disabled="example"
-                @click="
-                  ask(
-                    action,
-                    selectedCommit ? { target: selectedCommit.id } : {},
-                  )
-                "
-              >
-                {{ definitions[action]!.title }}
-              </AppButton>
-            </div>
+              <CloudDownload :size="15" /><span>Fetch</span></AppButton
+            ><AppButton
+              :aria-label="pullLabel" :title="pullLabel"
+              :disabled="busy || example"
+              @click="ask('pull')"
+            >
+              <ArrowDownToLine :size="15" /><span>Pull</span>
+              <small
+                v-if="commitsToPull > 0"
+                aria-hidden="true"
+                class="min-w-[14px] rounded bg-[var(--selection)] px-[3px] text-center text-[10px] leading-[14px] font-semibold tabular-nums text-[var(--accent)]"
+              >{{ commitsToPull }}</small></AppButton
+            ><AppButton
+              aria-label="Push" title="Push branch"
+              :disabled="busy || example"
+              @click="ask('push')"
+            >
+              <ArrowUpFromLine :size="15" /><span>Push</span></AppButton
+            ><span
+              class="toolbar-divider h-[17px] w-[1px] bg-[var(--line)] my-0 mx-[5px]"
+            /><AppButton
+              aria-label="Stash" title="Stash changes"
+              :disabled="busy || example"
+              @click="ask('stash-save')"
+            >
+              <Archive :size="15" /><span>Stash</span></AppButton
+            ><AppButton
+              aria-label="Refresh" title="Refresh (Ctrl R)"
+              :aria-busy="busy || refreshing"
+              :disabled="busy || refreshing"
+              @click="w.refresh(true)"
+            >
+              <RefreshCw :size="15" :class="{ 'motion-safe:animate-spin': busy || refreshing }" />
+            </AppButton>
+            <AppButton aria-label="Quick Launch" title="Quick Launch (Ctrl+P)" aria-haspopup="dialog"
+              @click="quickLaunchOpen = true">
+              <Search :size="15" />
+            </AppButton>
           </div>
-        </div>
+        </Teleport>
+        <div id="git-toolbar-right" class="contents" />
         <AppButton size="icon" class="icon-button" title="Settings (Ctrl+,)" aria-label="Settings" @click="settingsOpen = true"><Settings2 :size="17" /></AppButton>
         <AppUpdater />
         <WindowControls v-if="desktop()" @error="error = $event" /></header
     ></PopoverRoot>
     <div class="workspace-banners col-span-full min-w-0">
+      <div id="git-toolbar-above" v-show="gitToolbarPosition === 'above' && snapshot && !chatVisible"
+        class="border-b border-[var(--line)] bg-[var(--panel)]" />
+      <RepositoryTabs v-if="showRepositoryTabs && !chatVisible" v-model:order="repositoryTabOrder"
+        :tabs="repositoryTabs" :active="activeRepository" :busy="busy"
+        :worktree="snapshot ? { id: normalized(repo), dirty: snapshot.files.length > 0 } : undefined"
+        @select="chooseRepository" @open="chooseRepository()" @context="repositoryContext" />
       <div
         v-if="example"
         class="example-banner flex items-center gap-[10px] py-[7px] px-[16px] text-[9px] bg-[var(--panel)] text-[var(--fg-secondary)] border-b-[1px] border-solid border-b-[var(--line)] [&>span]:text-[8px] [&>span]:tracking-[1px] [&>span]:text-[var(--fg-secondary)] [&_button]:ml-auto [&_button]:text-[9px] [&_button]:py-[2px] [&_button]:px-[4px]"
@@ -1854,12 +1996,20 @@ onUnmounted(() => {
       </div>
     </div>
     <aside
-      v-show="!chatVisible"
       id="repository-sidebar"
-      class="sidebar relative min-w-0 bg-[var(--bg)] border-r-[1px] border-r-[var(--line)] flex flex-col min-h-0 [&.chat-mode>.sidebar-scroll]:flex-[0_1_auto] [&.chat-mode>.sidebar-scroll]:max-h-[170px] [&.chat-mode>.sidebar-scroll]:pb-[8px] [&.chat-mode_.nav-section]:my-[4px] [&.chat-mode_.nav-section]:mx-0 [&.chat-mode_.nav-section]:pt-0 [&.chat-mode_.nav-section]:[border-top:0] [&>.chat-panel]:flex-1 [&>.chat-panel]:[border-left:0] [&>.chat-panel]:[border-top:0] [&_.tree-row.current-worktree]:text-[var(--fg)] [&_.tree-row.current-worktree]:bg-[var(--selection)] [&_.current-worktree_.tiny-label]:text-[var(--fg)] [&_.current-worktree_.tiny-label]:bg-[var(--selection)] [&_.current-worktree_.tiny-label]:py-[2px] [&_.current-worktree_.tiny-label]:px-[5px] [&_.current-worktree_.tiny-label]:rounded-[4px] [&_.worktree-row]:pt-[8px] [&_.worktree-row]:pb-[8px] [&_.worktree-name]:flex [&_.worktree-name]:flex-col [&_.worktree-name]:items-start [&_.worktree-name]:flex-1 [&_.worktree-name]:min-w-0 [&_.worktree-name]:gap-[4px] [&_.worktree-name_strong]:text-[11px] [&_.worktree-name_strong]:font-semibold [&_.worktree-name_strong]:max-w-full [&_.worktree-name_strong]:overflow-hidden [&_.worktree-name_strong]:text-ellipsis [&_.worktree-name_small]:text-[10px] [&_.worktree-name_small]:text-[var(--fg-secondary)] [&_.worktree-name_small]:max-w-full [&_.worktree-name_small]:flex-none [&_.worktree-row_.tiny-label]:shrink-0 [&_.nav-section>.section-heading:not(:first-child)]:border-t-[1px] [&_.nav-section>.section-heading:not(:first-child)]:border-solid [&_.nav-section>.section-heading:not(:first-child)]:border-t-[var(--line)] [&_.nav-section>.section-heading:not(:first-child)]:mt-[12px] [&_.nav-section>.section-heading:not(:first-child)]:pt-[12px] [&_.nav-section>.section-heading:not(:first-child)]:rounded-none [&_button:focus-visible]:[outline:2px_solid_var(--accent)] [&_button:focus-visible]:outline-offset-[-2px] [&_summary:focus-visible]:[outline:2px_solid_var(--accent)] [&_summary:focus-visible]:outline-offset-[-2px] mt-[8px] mr-0 mb-[8px] ml-[8px] border border-solid border-[var(--line)] rounded-[9px] [&_.tree-row]:min-h-[28px]! [&_.tree-row]:py-[5px]! [&_.tree-row]:px-[7px]! [&_.tree-row]:text-[12px]! [&_.tree-row]:rounded-[5px]! [&_.section-heading]:text-[var(--muted)]! [&_.section-heading]:text-[10px]! [&_.section-heading]:tracking-[.04em]!"
-      :class="{ 'chat-mode': chatVisible }"
+      class="sidebar relative min-w-0 bg-[var(--bg)] border-r-[1px] border-r-[var(--line)] flex flex-col min-h-0 [&>.chat-panel]:flex-1 [&>.chat-panel]:[border-left:0] [&>.chat-panel]:[border-top:0] [&_.tree-row.current-worktree]:text-[var(--fg)] [&_.tree-row.current-worktree]:bg-[var(--selection)] [&_.current-worktree_.tiny-label]:text-[var(--fg)] [&_.current-worktree_.tiny-label]:bg-[var(--selection)] [&_.current-worktree_.tiny-label]:py-[2px] [&_.current-worktree_.tiny-label]:px-[5px] [&_.current-worktree_.tiny-label]:rounded-[4px] [&_.worktree-row]:pt-[8px] [&_.worktree-row]:pb-[8px] [&_.worktree-name]:flex [&_.worktree-name]:flex-col [&_.worktree-name]:items-start [&_.worktree-name]:flex-1 [&_.worktree-name]:min-w-0 [&_.worktree-name]:gap-[4px] [&_.worktree-name_strong]:text-[11px] [&_.worktree-name_strong]:font-semibold [&_.worktree-name_strong]:max-w-full [&_.worktree-name_strong]:overflow-hidden [&_.worktree-name_strong]:text-ellipsis [&_.worktree-name_small]:text-[10px] [&_.worktree-name_small]:text-[var(--fg-secondary)] [&_.worktree-name_small]:max-w-full [&_.worktree-name_small]:flex-none [&_.worktree-row_.tiny-label]:shrink-0 [&_.nav-section>.section-heading:not(:first-child)]:border-t-[1px] [&_.nav-section>.section-heading:not(:first-child)]:border-solid [&_.nav-section>.section-heading:not(:first-child)]:border-t-[var(--line)] [&_.nav-section>.section-heading:not(:first-child)]:mt-[12px] [&_.nav-section>.section-heading:not(:first-child)]:pt-[12px] [&_.nav-section>.section-heading:not(:first-child)]:rounded-none [&_button:focus-visible]:[outline:2px_solid_var(--accent)] [&_button:focus-visible]:outline-offset-[-2px] [&_summary:focus-visible]:[outline:2px_solid_var(--accent)] [&_summary:focus-visible]:outline-offset-[-2px] mt-[8px] mr-0 mb-[8px] ml-[8px] border border-solid border-[var(--line)] rounded-[9px] [&_.tree-row]:min-h-[var(--tree-row-height,28px)]! [&_.tree-row]:py-[var(--tree-row-padding,5px)]! [&_.tree-row]:px-[7px]! [&_.tree-row]:text-[length:var(--tree-row-font,12px)]! [&_.tree-row]:rounded-[5px]! [&_.section-heading]:text-[var(--muted)]! [&_.section-heading]:text-[10px]! [&_.section-heading]:tracking-[.04em]!"
     >
+      <ResizeHandle
+        v-if="chatVisible"
+        v-model="preferredChatWidth"
+        label="Resize conversation"
+        controls="conversation-panel"
+        storage-key="gitgoblin.chatWidth"
+        :min="300"
+        :max="maxChatWidth"
+      />
       <div
+        v-show="!chatVisible"
         class="sidebar-resize absolute top-0 bottom-0 right-[-4px] w-[8px] z-[30] cursor-col-resize touch-none outline-none [&::after]:[content:''] [&::after]:absolute [&::after]:top-0 [&::after]:bottom-0 [&::after]:left-[3px] [&::after]:w-[2px] [&::after]:bg-[transparent] [&::after]:[transition:background_.12s] [&:hover::after]:bg-[var(--accent)] [&:focus-visible::after]:bg-[var(--accent)] [.resizing-sidebar_&::after]:bg-[var(--accent)]"
         role="separator"
         tabindex="0"
@@ -1885,7 +2035,7 @@ onUnmounted(() => {
         <FolderGit2 :size="19" />
         <div>
           <strong>{{ snapshot ? repoName : "Your repositories" }}</strong
-          ><span>{{
+          ><span v-if="!snapshot || !compactMode">{{
             snapshot ? "Local repository" : "Choose a workspace"
           }}</span>
         </div>
@@ -1902,12 +2052,9 @@ onUnmounted(() => {
           >
             <AppButton
               class="[.segmented_button&.active]:bg-[var(--hover)] [.segmented_button&.active]:text-[var(--fg)] [.segmented_button&.active]:shadow-[0_1px_3px_#0004]"
-              :class="[{ active: view === 'changes' }]"
-              :aria-current="view === 'changes' ? 'page' : undefined"
-              @click="
-                view = 'changes';
-                mode = 'working';
-              "
+              :class="[{ active: view === 'changes' && mode !== 'branch' }]"
+              :aria-current="view === 'changes' && mode !== 'branch' ? 'page' : undefined"
+              @click="w.showLocalChanges()"
             >
               <Layers :size="16" />Local changes<span
                 class="count ml-auto text-[10px] text-[var(--accent)] bg-[var(--selection)] rounded-[4px] min-w-[19px] py-[2px] px-[5px] text-center"
@@ -1935,202 +2082,227 @@ onUnmounted(() => {
               <GitPullRequest :size="16" />Pull Requests
             </AppButton>
           </nav>
-          <div
-            v-show="!chatVisible"
+          <div v-for="section in sidebarSectionOrder" :key="section" v-show="!chatVisible"
             class="nav-section my-[14px] mx-0 pt-[10px] border-t-[1px] border-solid border-t-[var(--line)]"
           >
-            <AppSectionHeading
-              class="section-heading"
-              @click="sections.branches = !sections.branches"
-            >
-              <ChevronDown v-if="sections.branches" :size="12" /><ChevronRight
-                v-else
-                :size="12"
-              />BRANCHES<span>{{
-                localBranches.length
-              }}</span></AppSectionHeading
-            ><template v-if="sections.branches"
-              ><BranchTree
-                :key="repo"
-                :nodes="localBranchTree"
-                @context="branchMenu"
-                :filters-disabled="example"
-                :active-filter="w.historyBranch.value"
-                @filter="filterBranch"
-                @select="switchBranch"
-                @rename="startBranchRename"
-              />
-              <AppTreeRow
-                class="tree-row subdued min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
-                @click="ask('branch-create')"
-              >
-                <Plus :size="13" />New branch
-              </AppTreeRow></template
-            >
-          </div>
-          <div
-            v-show="!chatVisible"
-            class="nav-section my-[14px] mx-0 pt-[10px] border-t-[1px] border-solid border-t-[var(--line)]"
-          >
-            <AppSectionHeading
-              class="section-heading"
-              @click="sections.worktrees = !sections.worktrees"
-            >
-              <ChevronDown v-if="sections.worktrees" :size="12" /><ChevronRight
-                v-else
-                :size="12"
-              />WORKTREES<span>{{
-                snapshot.worktrees.length
-              }}</span></AppSectionHeading
-            ><template v-if="sections.worktrees"
-              ><AppTreeRow
-                v-for="tree in snapshot.worktrees"
-                :key="tree.path"
-                class="tree-row worktree-row min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
-                :title="tree.path"
-                :class="[
-                  [
-                    {
-                      'current-worktree':
-                        normalized(tree.path) === normalized(repo),
-                    },
-                  ],
-                ]"
-                :aria-current="
-                  normalized(tree.path) === normalized(repo)
-                    ? 'true'
-                    : undefined
-                "
+            <template v-if="section === 'branches'">
+              <AppSectionHeading
+                class="section-heading"
+                :aria-expanded="sections.branches"
                 aria-haspopup="menu"
-                @contextmenu="worktreeMenu($event, tree.path)"
-                @keydown.shift.f10.prevent="worktreeMenu($event, tree.path)"
-                @click="
-                  !example &&
-                  normalized(tree.path) !== normalized(repo) &&
-                  w.openRepo(tree.path)
-                "
+                @contextmenu="sectionGitMenu($event, 'branch-create')"
+                @keydown.shift.f10.prevent="sectionGitMenu($event, 'branch-create')"
+                @keydown.context-menu.prevent="sectionGitMenu($event, 'branch-create')"
+                @click="toggleSidebarSection('branches')"
               >
-                <FolderGit2 :size="14" /><span class="worktree-name"
-                  ><strong>{{
-                    tree.path
-                      .replaceAll("\\", "/")
-                      .split("/")
-                      .filter(Boolean)
-                      .at(-1)
-                  }}</strong
-                  ><small class="[:where(&)]:text-[11px]"
-                    >{{
-                      normalized(tree.path) ===
-                      normalized(
-                        snapshot.repositoryRoot ||
-                          snapshot.worktrees[0]?.path ||
-                          "",
-                      )
-                        ? "Main · "
-                        : ""
-                    }}{{ tree.branch || "Detached HEAD" }}</small
-                  ></span
-                ><span
-                  v-if="normalized(tree.path) === normalized(repo)"
-                  class="tiny-label ml-auto text-[9px] text-[var(--muted)]"
-                  >Current</span
-                ></AppTreeRow
-              ><AppTreeRow
-                v-show="!chatVisible"
-                class="tree-row subdued min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
-                @click="ask('worktree-add')"
+                <ChevronDown v-if="sections.branches" :size="12" /><ChevronRight
+                  v-else
+                  :size="12"
+                />BRANCHES<span>{{
+                  localBranches.length
+                }}</span></AppSectionHeading
+              ><template v-if="sections.branches"
+                ><BranchTree
+                  :key="repo"
+                  :nodes="localBranchTree"
+                  :double-click-checkout="doubleClickBranchCheckout"
+                  @context="branchMenu"
+                  :filters-disabled="example"
+                  :active-filter="w.historyBranch.value"
+                  @filter="filterBranch"
+                  @select="switchBranch"
+                  @preview="showBranchCommits"
+                  @rename="startBranchRename"
+                />
+                <AppTreeRow
+                  class="tree-row subdued min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
+                  @click="ask('branch-create')"
+                >
+                  <Plus :size="13" />New branch
+                </AppTreeRow></template
               >
-                <Plus :size="13" />New worktree
-              </AppTreeRow></template
-            >
-          </div>
-          <div
-            v-show="!chatVisible"
-            class="nav-section compact my-[14px] mx-0 pt-[10px] border-t-[1px] border-solid border-t-[var(--line)] [&_.section-heading]:pt-[13px]"
-          >
-            <AppSectionHeading
-              class="section-heading"
-              @click="sections.remotes = !sections.remotes"
-            >
-              <ChevronRight v-if="!sections.remotes" :size="12" /><ChevronDown
-                v-else
-                :size="12"
-              /><Globe :size="13" />REMOTES</AppSectionHeading
-            ><template v-if="sections.remotes"
-              ><BranchTree
-                :key="repo"
-                :nodes="remoteBranchTree"
-                @context="branchMenu"
-                :filters-disabled="example"
-                :active-filter="w.historyBranch.value"
-                @filter="filterBranch"
-                @select="switchBranch"
-              />
-              <AppTreeRow
-                class="tree-row subdued min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
-                @click="ask('remote-add')"
+            </template>
+            <template v-else-if="section === 'worktrees'">
+              <AppSectionHeading
+                class="section-heading"
+                :aria-expanded="sections.worktrees"
+                @click="toggleSidebarSection('worktrees')"
               >
-                <Plus :size="13" />Add remote
-              </AppTreeRow></template
-            ><AppSectionHeading
-              class="section-heading"
-              @click="sections.tags = !sections.tags"
-            >
-              <ChevronRight v-if="!sections.tags" :size="12" /><ChevronDown
-                v-else
-                :size="12"
-              /><Tag :size="13" />TAGS<span>{{
-                tags.length
-              }}</span></AppSectionHeading
-            ><template v-if="sections.tags"
-              ><AppTreeRow
-                v-for="tag in tags"
-                :key="tag.name"
+                <ChevronDown v-if="sections.worktrees" :size="12" /><ChevronRight
+                  v-else
+                  :size="12"
+                />WORKTREES<span>{{
+                  snapshot.worktrees.length
+                }}</span></AppSectionHeading
+              ><template v-if="sections.worktrees"
+                ><AppTreeRow
+                  v-for="tree in snapshot.worktrees"
+                  :key="tree.path"
+                  class="tree-row worktree-row min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
+                  :title="tree.path"
+                  :class="[
+                    [
+                      {
+                        'current-worktree':
+                          normalized(tree.path) === normalized(repo),
+                      },
+                    ],
+                  ]"
+                  :aria-current="
+                    normalized(tree.path) === normalized(repo)
+                      ? 'true'
+                      : undefined
+                  "
+                  aria-haspopup="menu"
+                  @contextmenu="worktreeMenu($event, tree.path)"
+                  @keydown.shift.f10.prevent="worktreeMenu($event, tree.path)"
+                  @click="
+                    !example &&
+                    normalized(tree.path) !== normalized(repo) &&
+                    w.openRepo(tree.path)
+                  "
+                >
+                  <FolderGit2 :size="14" /><span class="worktree-name"
+                    ><strong>{{
+                      tree.path
+                        .replaceAll("\\", "/")
+                        .split("/")
+                        .filter(Boolean)
+                        .at(-1)
+                    }}</strong
+                    ><small class="[:where(&)]:text-[11px]"
+                      >{{
+                        normalized(tree.path) ===
+                        normalized(
+                          snapshot.repositoryRoot ||
+                            snapshot.worktrees[0]?.path ||
+                            "",
+                        )
+                          ? "Main · "
+                          : ""
+                      }}{{ tree.branch || "Detached HEAD" }}</small
+                    ></span
+                  ><span
+                    v-if="normalized(tree.path) === normalized(repo)"
+                    class="tiny-label ml-auto text-[9px] text-[var(--muted)]"
+                    >Current</span
+                  ></AppTreeRow
+                ><AppTreeRow
+                  v-show="!chatVisible"
+                  class="tree-row subdued min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
+                  @click="ask('worktree-add')"
+                >
+                  <Plus :size="13" />New worktree
+                </AppTreeRow></template
+              >
+            </template>
+            <template v-else-if="section === 'remotes'">
+              <AppSectionHeading
+                class="section-heading"
+                :aria-expanded="sections.remotes"
                 aria-haspopup="menu"
-                @contextmenu="tagMenu($event, tag)"
-                @keydown.shift.f10.prevent="tagMenu($event, tag)"
-                class="tree-row min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
-                @click="
-                  ask('tag-delete', {
-                    target: tag.name.replace('refs/tags/', ''),
-                  })
-                "
+                @contextmenu="sectionGitMenu($event, 'remote-add')"
+                @keydown.shift.f10.prevent="sectionGitMenu($event, 'remote-add')"
+                @keydown.context-menu.prevent="sectionGitMenu($event, 'remote-add')"
+                @click="toggleSidebarSection('remotes')"
               >
-                <Tag :size="13" /><span>{{
-                  tag.name.replace("refs/tags/", "")
-                }}</span></AppTreeRow
-              ><AppTreeRow
-                class="tree-row subdued min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
-                @click="ask('tag-create')"
+                <ChevronRight v-if="!sections.remotes" :size="12" /><ChevronDown
+                  v-else
+                  :size="12"
+                /><Globe :size="13" />REMOTES</AppSectionHeading
+              ><template v-if="sections.remotes"
+                ><BranchTree
+                  :key="repo"
+                  :nodes="remoteBranchTree"
+                  :double-click-checkout="doubleClickBranchCheckout"
+                  @context="branchMenu"
+                  @remote-context="remoteMenu"
+                  :filters-disabled="example"
+                  :active-filter="w.historyBranch.value"
+                  @filter="filterBranch"
+                  @select="switchBranch"
+                  @preview="showBranchCommits"
+                />
+                <AppTreeRow
+                  class="tree-row subdued min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
+                  @click="ask('remote-add')"
+                >
+                  <Plus :size="13" />Add remote
+                </AppTreeRow></template
               >
-                <Plus :size="13" />New tag
-              </AppTreeRow></template
-            ><AppSectionHeading
-              class="section-heading"
-              @click="sections.stashes = !sections.stashes"
-            >
-              <ChevronRight v-if="!sections.stashes" :size="12" /><ChevronDown
-                v-else
-                :size="12"
-              /><Archive :size="13" />STASHES</AppSectionHeading
-            ><template v-if="sections.stashes"
-              ><AppTreeRow
-                v-for="stash in snapshot.stashes
-                  .trim()
-                  .split('\n')
-                  .filter(Boolean)"
-                :key="stash"
+            </template>
+            <template v-else-if="section === 'tags'">
+              <AppSectionHeading
+                class="section-heading"
+                :aria-expanded="sections.tags"
                 aria-haspopup="menu"
-                @contextmenu="stashMenu($event, stash)"
-                @keydown.shift.f10.prevent="stashMenu($event, stash)"
-                class="tree-row min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
-                @click="ask('stash-apply', { target: stash.split('\t')[0]! })"
+                @contextmenu="sectionGitMenu($event, 'tag-create')"
+                @keydown.shift.f10.prevent="sectionGitMenu($event, 'tag-create')"
+                @keydown.context-menu.prevent="sectionGitMenu($event, 'tag-create')"
+                @click="toggleSidebarSection('tags')"
               >
-                <Archive :size="13" /><span>{{
-                  stash.split("\t")[1] || stash
-                }}</span>
-              </AppTreeRow></template
-            >
+                <ChevronRight v-if="!sections.tags" :size="12" /><ChevronDown
+                  v-else
+                  :size="12"
+                /><Tag :size="13" />TAGS<span>{{
+                  tags.length
+                }}</span></AppSectionHeading
+              ><template v-if="sections.tags"
+                ><AppTreeRow
+                  v-for="tag in tags"
+                  :key="tag.name"
+                  aria-haspopup="menu"
+                  @contextmenu="tagMenu($event, tag)"
+                  @keydown.shift.f10.prevent="tagMenu($event, tag)"
+                  @keydown.context-menu.prevent="tagMenu($event, tag)"
+                  class="tree-row min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
+                  @click="tagMenu($event, tag)"
+                >
+                  <Tag :size="13" /><span>{{
+                    tag.name.replace("refs/tags/", "")
+                  }}</span></AppTreeRow
+                ><AppTreeRow
+                  class="tree-row subdued min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
+                  @click="ask('tag-create')"
+                >
+                  <Plus :size="13" />New tag
+                </AppTreeRow></template
+              >
+            </template>
+            <template v-else-if="section === 'stashes'">
+              <AppSectionHeading
+                class="section-heading"
+                :aria-expanded="sections.stashes"
+                aria-haspopup="menu"
+                @contextmenu="sectionGitMenu($event, 'stash-save')"
+                @keydown.shift.f10.prevent="sectionGitMenu($event, 'stash-save')"
+                @keydown.context-menu.prevent="sectionGitMenu($event, 'stash-save')"
+                @click="toggleSidebarSection('stashes')"
+              >
+                <ChevronRight v-if="!sections.stashes" :size="12" /><ChevronDown
+                  v-else
+                  :size="12"
+                /><Archive :size="13" />STASHES</AppSectionHeading
+              ><template v-if="sections.stashes"
+                ><AppTreeRow
+                  v-for="stash in snapshot.stashes
+                    .trim()
+                    .split('\n')
+                    .filter(Boolean)"
+                  :key="stash"
+                  aria-haspopup="menu"
+                  @contextmenu="stashMenu($event, stash)"
+                  @keydown.shift.f10.prevent="stashMenu($event, stash)"
+                  @keydown.context-menu.prevent="stashMenu($event, stash)"
+                  class="tree-row min-h-[32px] [&.current]:text-[var(--fg)] [&.current]:bg-[var(--selection)] [&.current]:shadow-[inset_2px_0_#9eafea]"
+                  @click="ask('stash-apply', { target: stash.split('\t')[0]! })"
+                >
+                  <Archive :size="13" /><span>{{
+                    stash.split("\t")[1] || stash
+                  }}</span>
+                </AppTreeRow></template
+              >
+            </template>
           </div>
         </template>
         <template v-else-if="!chatVisible"
@@ -2197,31 +2369,27 @@ onUnmounted(() => {
     >
       <template v-if="snapshot">
         <template v-if="chatVisible || view === 'changes'">
-          <div
-            v-if="!chatVisible"
-            class="changes-title flex items-center justify-between py-[10px] px-[16px] gap-[12px] [&_p]:text-[10px] [&_p]:text-[var(--muted)] [&_p]:mt-[3px] [@media(min-width:1650px)]:py-[10px] [@media(min-width:1650px)]:px-[16px] [@media(max-width:1250px)]:py-[10px] [@media(max-width:1250px)]:px-[16px] [&_h1]:text-[13px] [&_h1]:tracking-normal h-[var(--pane-heading-height)] min-h-[var(--pane-heading-height)] shrink-0 border-b-[1px] border-b-[var(--line)] bg-[var(--panel)] border border-solid border-[var(--line)] rounded-[9px] mb-[8px]"
-          >
-            <div>
-              <h1
-                class="[:where(&)]:m-0 [:where(&)]:text-[22px] [:where(&)]:tracking-[-0.6px] [:where(&)]:font-semibold"
-              >
-                Local changes
-              </h1>
-              <p>
-                {{
-                  snapshot.files.length
-                    ? `${snapshot.files.length} files changed in your working directory`
-                    : "Your working directory is clean"
-                }}
-              </p>
+          <header class="changes-title mb-[8px] flex min-h-[var(--pane-heading-height)] shrink-0 items-center justify-between gap-[12px] rounded-[9px] border border-[var(--line)] bg-[var(--panel)] px-[12px] py-[7px]">
+            <div class="min-w-0 flex-1">
+              <div class="flex min-w-0 items-baseline gap-[8px]">
+                <h1 class="m-0 shrink-0 text-[13px] font-semibold">{{ mode === 'branch' ? 'Branch comparison' : 'Local changes' }}</h1>
+                <p v-if="mode === 'branch'" class="m-0 truncate text-[11px] text-[var(--fg-secondary)]" :title="`Merge base with ${base}`">Merge base with {{ base }}</p>
+                <span v-else class="shrink-0 text-[11px] text-[var(--fg-secondary)]">
+                  {{ snapshot.files.length === 0 ? 'Clean' : `${snapshot.files.length} ${snapshot.files.length === 1 ? 'file' : 'files'} changed` }}
+                </span>
+              </div>
+              <div class="mt-[4px] flex min-w-0 items-center gap-[7px] text-[11px] leading-[16px] text-[var(--fg-secondary)]" role="group" aria-label="Active Git context">
+                <span class="flex min-w-0 items-center gap-[4px]" :title="`Repository: ${repoName}`"><FolderGit2 :size="13" aria-hidden="true" /><span class="truncate">{{ repoName }}</span></span>
+                <ChevronRight :size="11" aria-hidden="true" />
+                <span class="truncate" :title="`Worktree: ${repo}`">{{ worktreeName }}</span>
+                <ChevronRight :size="11" aria-hidden="true" />
+                <span class="flex min-w-0 items-center gap-[4px] font-medium text-[var(--fg)]" :title="`Checked out: ${snapshot.branch}`"><GitBranch :size="13" aria-hidden="true" /><span class="truncate">{{ snapshot.branch }}</span></span>
+              </div>
             </div>
-            <span
-              class="branch-pill flex items-center gap-[6px] text-[10px] text-[var(--fg-secondary)] bg-[var(--panel)] border-[1px] border-solid border-[var(--line)] rounded-[5px] py-[5px] px-[8px] max-w-[40%] overflow-hidden text-ellipsis whitespace-nowrap [@media(max-width:1250px)]:max-w-[42%] [@media(max-width:1250px)]:text-[9px]"
-              ><GitBranch :size="13" />{{ snapshot.branch }}</span
-            >
-          </div>
+            <AppButton v-if="mode === 'branch'" class="shrink-0 border border-[var(--line)] text-[11px]" @click="w.showLocalChanges()">Back to local changes</AppButton>
+          </header>
           <div
-            class="review-grid grid grid-cols-[var(--files-width,_clamp(240px,_23vw,_340px))_minmax(0,_1fr)] flex-1 min-h-0 [border-top:0] grid-rows-[minmax(0,_1fr)] gap-[8px]"
+            class="review-grid grid grid-cols-[var(--files-width,_var(--default-files-width,_clamp(180px,_29%,_340px)))_minmax(0,_1fr)] flex-1 min-h-0 [border-top:0] grid-rows-[minmax(0,_1fr)] gap-[8px]"
           >
             <section
               id="changed-files"
@@ -2280,10 +2448,10 @@ onUnmounted(() => {
               <div
                 v-for="group in fileGroups"
                 :key="group.mode"
-                class="file-group flex flex-col flex-1 min-h-0 [&_+_.file-group]:border-t-[1px] [&_+_.file-group]:border-solid [&_+_.file-group]:border-t-[var(--line)] [&_.file-list-label]:bg-[var(--panel)] [&_.file-list-label]:border-b-[1px] [&_.file-list-label]:border-solid [&_.file-list-label]:border-b-[var(--line)] [&_.file-list-label]:text-[11px] [&_.file-list-label]:tracking-normal [&_.file-list-label]:text-[var(--fg-secondary)] [&_.file-list-label]:py-[9px] [&_.file-list-label]:px-[12px] [&_.file-list]:p-[5px] has-[.small-empty]:flex-[0_0_auto]"
+                class="file-group flex flex-col flex-[0_1_auto] min-h-[62px] [&_+_.file-group]:border-t-[1px] [&_+_.file-group]:border-solid [&_+_.file-group]:border-t-[var(--line)] [&_.file-list-label]:bg-[var(--panel)] [&_.file-list-label]:border-b-[1px] [&_.file-list-label]:border-solid [&_.file-list-label]:border-b-[var(--line)] [&_.file-list-label]:text-[11px] [&_.file-list-label]:tracking-normal [&_.file-list-label]:text-[var(--fg-secondary)] [&_.file-list-label]:py-[9px] [&_.file-list-label]:px-[12px] [&_.file-list]:p-[5px] has-[.small-empty]:min-h-0 has-[.small-empty]:flex-[0_0_auto]"
               >
                 <div
-                  class="file-list-label flex text-[8px] tracking-[0.9px] text-[var(--muted)] font-semibold pt-[12px] pb-[9px] [&_.stage-all]:py-[2px] [&_.stage-all]:px-[6px] [&_.stage-all]:text-[10px] [&_.stage-all]:shrink-0 items-center justify-start gap-[8px] py-[7px]! px-[10px]! bg-[var(--bg)]! [&>span]:py-[2px] [&>span]:px-[6px] [&>span]:rounded-[4px] [&>span]:bg-[var(--raised)] [&>span]:text-[var(--muted)] [&>span]:text-[10px] [&>span]:tabular-nums [&>.stage-all]:ml-auto [&>.stage-all]:text-[var(--accent)]"
+                  class="file-list-label flex shrink-0 text-[8px] tracking-[0.9px] text-[var(--muted)] font-semibold pt-[12px] pb-[9px] [&_.stage-all]:py-[2px] [&_.stage-all]:px-[6px] [&_.stage-all]:text-[10px] [&_.stage-all]:shrink-0 items-center justify-start gap-[8px] py-[var(--file-heading-padding,7px)]! px-[10px]! bg-[var(--bg)]! [&>span]:py-[2px] [&>span]:px-[6px] [&>span]:rounded-[4px] [&>span]:bg-[var(--raised)] [&>span]:text-[var(--muted)] [&>span]:text-[10px] [&>span]:tabular-nums [&>.stage-all]:ml-auto [&>.stage-all]:text-[var(--accent)]"
                 >
                   {{ group.label }}<span>{{ group.files.length }}</span
                   ><AppButton
@@ -2306,7 +2474,7 @@ onUnmounted(() => {
                   </AppButton>
                 </div>
                 <div
-                  class="file-list flex-1 overflow-auto py-0 px-[7px] [overflow-anchor:none]"
+                  class="file-list min-h-0 flex-[0_1_auto] overflow-auto py-0 px-[7px] [overflow-anchor:none]"
                 >
                   <FileList
                     :key="repo"
@@ -2328,10 +2496,10 @@ onUnmounted(() => {
                   />
                   <div
                     v-if="!group.files.length"
-                    class="small-empty flex flex-col items-center text-[11px] [&>svg]:mb-[10px] py-[20px] px-[12px] text-[var(--muted)]"
+                    class="small-empty flex items-center gap-[8px] px-[5px] py-[7px] text-[11px] text-[var(--fg-secondary)]"
                   >
-                    <Check :size="23" />
-                    <p>
+                    <Check :size="14" aria-hidden="true" />
+                    <p class="m-0">
                       {{
                         group.mode === "staged"
                           ? "No staged changes"
@@ -2343,7 +2511,7 @@ onUnmounted(() => {
               </div>
               <form
                 v-show="!chatVisible && mode !== 'branch'"
-                class="commit-form flex flex-col gap-[9px] shrink-0 py-[14px] px-[12px] border-t-[1px] border-solid border-t-[var(--line)] [&>label]:text-[12px] [&>label]:text-[var(--fg-secondary)] [&_textarea]:w-full [&_textarea]:min-h-[100px] [&_textarea]:max-h-[240px] [&_textarea]:resize-y [&_textarea]:text-[12px] [&_textarea]:leading-[1.6]"
+                class="commit-form flex flex-col gap-[8px] shrink-0 py-[12px] px-[12px] border-t-[1px] border-solid border-t-[var(--line)] [&>label]:text-[12px] [&>label]:text-[var(--fg-secondary)] [&_textarea]:w-full [&_textarea]:min-h-[76px] [&_textarea]:max-h-[240px] [&_textarea]:resize-y [&_textarea]:text-[12px] [&_textarea]:leading-[1.6]"
                 aria-label="Commit staged changes"
                 @submit.prevent="commit"
               >
@@ -2352,11 +2520,20 @@ onUnmounted(() => {
                   id="commit-message"
                   v-model="commitMessage"
                   :disabled="busy || example"
-                  rows="4"
+                  rows="3"
+                  aria-describedby="commit-readiness"
                   placeholder="Summary&#10;&#10;Description (optional)"
                   @keydown.ctrl.enter.prevent="commit"
                   @keydown.meta.enter.prevent="commit"
                 />
+                <p id="commit-readiness" class="m-0 text-[11px] leading-[1.5] text-[var(--fg-secondary)] [overflow-wrap:anywhere]" aria-live="polite">
+                  <template v-if="commitBlocker">{{ commitBlocker }}</template>
+                  <template v-else>
+                    Commit {{ staged.length }} {{ staged.length === 1 ? 'file' : 'files' }} to
+                    <strong class="font-semibold text-[var(--fg)]">{{ detachedHead ? 'detached HEAD' : snapshot.branch }}</strong>.
+                    <span v-if="detachedHead" class="text-[var(--warning)]"> No branch will advance.</span>
+                  </template>
+                </p>
                 <div
                   class="commit-form-actions flex flex-wrap items-center justify-between gap-[8px] [&_button]:text-[11px]"
                 >
@@ -2373,6 +2550,7 @@ onUnmounted(() => {
                     type="submit"
                     class="primary [border-color:var(--line)]"
                     :disabled="!canCommit"
+                    aria-describedby="commit-readiness"
                     title="Commit staged changes (Ctrl+Enter)"
                   >
                     <GitCommitHorizontal :size="14" />Commit staged
@@ -2382,15 +2560,15 @@ onUnmounted(() => {
             </section>
             <section
               class="review-panel min-h-0 min-w-0 flex flex-col bg-[var(--bg)] border border-solid border-[var(--line)] rounded-[9px] overflow-hidden [&>.panel-heading]:bg-[var(--panel)]"
-              :aria-busy="w.repositoryLoading.value || diffLoading"
+              :aria-busy="w.repositoryLoading.value || w.branchLoading.value || diffLoading"
             >
               <div
-                v-if="w.repositoryLoading.value"
+                v-if="w.repositoryLoading.value || w.branchLoading.value"
                 class="panel-empty flex flex-col items-center justify-center text-center gap-[16px] py-[35px] px-[24px] text-[var(--muted)] flex-1 [&_p]:text-[12px] [&_p]:leading-[1.8] [&_p]:max-w-[300px] [&_h3]:text-[var(--fg-secondary)]"
                 role="status"
               >
                 <LoaderCircle :size="24" class="spin animate-spin" />
-                <p>Loading worktree changes...</p>
+                <p>{{ w.repositoryLoading.value ? 'Loading worktree changes…' : 'Loading branch comparison…' }}</p>
               </div>
               <template v-else-if="selected"
                 ><div
@@ -2409,7 +2587,7 @@ onUnmounted(() => {
                     v-if="mode !== 'branch' && !selectedFile?.conflict"
                     class="secondary small bg-[var(--raised)] [border-color:var(--line)] text-[var(--fg-secondary)] text-[11px] py-[4px] px-[7px] rounded-[4px]"
                     :disabled="
-                      (busy && !w.staging.value) || example || !selected
+                      (busy && !w.staging.value) || example || diffLoading || !diff.fingerprint
                     "
                     @click="stage"
                   >
@@ -2418,7 +2596,7 @@ onUnmounted(() => {
                     }}</AppButton
                   ><AppButton
                     variant="primary"
-                    v-if="selectedFile?.conflict"
+                    v-if="mode !== 'branch' && selectedFile?.conflict"
                     class="primary small [border-color:var(--line)] text-[11px] py-[4px] px-[7px] rounded-[4px]"
                     @click="openConflict"
                   >
@@ -2428,7 +2606,7 @@ onUnmounted(() => {
                 <div
                   class="file-tools flex justify-between items-center py-[5px] px-[12px] bg-[var(--panel)] border-b-[1px] border-solid border-b-[var(--line)] [&>div]:flex [&>div]:items-center [&>div]:gap-[6px] text-[var(--muted)] text-[11px] [&_.text-button]:text-[var(--muted)] [&_.text-button]:text-[11px]"
                 >
-                  <span>File changes</span>
+                  <span>{{ mode === 'staged' ? 'Staged diff' : mode === 'branch' ? 'Comparison diff' : 'Unstaged diff' }}</span>
                   <div>
                     <AppButton
                       class="text-button py-[3px] px-[5px] text-[11px] text-[var(--muted)]"
@@ -2457,6 +2635,8 @@ onUnmounted(() => {
                   :target="base"
                   :version="diff.fingerprint"
                   :path="selected"
+                  :scroll-key="reviewScrollKey"
+                  :read-scroll-position="key => reviewScrollPositions.get(key)"
                   :loading="diffLoading"
                   :disabled="busy"
                   v-model:whole-file="wholeFile"
@@ -2465,6 +2645,7 @@ onUnmounted(() => {
                     !example && mode !== 'branch' && !selectedFile?.conflict
                   "
                   @patch="patch"
+                  @scroll-position="rememberReviewScroll"
                   @edit-context="editContext"
               /></template>
               <div
@@ -2527,6 +2708,7 @@ onUnmounted(() => {
             </form>
           </div>
           <HistoryList
+            ref="commitHistory"
             :commits="commits"
             :selected="selectedCommit?.id"
             :loading="w.historyLoading.value"
@@ -2575,27 +2757,25 @@ onUnmounted(() => {
                     selectedCommit.subject
                   }}</span
                 >
-                <div class="button-row flex items-center gap-[5px]">
-                  <AppButton
-                    class="small text-[11px] py-[4px] px-[7px] [border-color:var(--line)] rounded-[4px]"
-                    :disabled="example"
-                    @click="ask('cherry-pick', { target: selectedCommit.id })"
-                  >
-                    Cherry-pick</AppButton
-                  ><AppButton
-                    class="small text-[11px] py-[4px] px-[7px] [border-color:var(--line)] rounded-[4px]"
-                    :disabled="example"
-                    @click="ask('revert', { target: selectedCommit.id })"
-                  >
-                    Revert</AppButton
-                  ><AppButton
-                    class="small text-[11px] py-[4px] px-[7px] [border-color:var(--line)] rounded-[4px]"
-                    :disabled="example"
-                    @click="ask('reset', { target: selectedCommit.id })"
-                  >
-                    Reset to here
-                  </AppButton>
-                </div>
+                <DropdownMenuRoot :modal="false">
+                  <DropdownMenuTrigger as-child>
+                    <AppButton class="shrink-0 gap-[5px] text-[11px]">
+                      Commit actions <ChevronDown :size="13" aria-hidden="true" />
+                    </AppButton>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuPortal>
+                    <DropdownMenuContent
+                      align="end"
+                      :side-offset="5"
+                      :collision-padding="8"
+                      class="z-[120] min-w-[150px] rounded-[8px] border border-ui-border bg-ui-menu p-[4px] text-[12px] text-ui-text shadow-lg [&_[role=menuitem]]:min-h-[28px] [&_[role=menuitem]]:cursor-pointer [&_[role=menuitem]]:rounded-[4px] [&_[role=menuitem]]:px-[8px] [&_[role=menuitem]]:py-[5px] [&_[role=menuitem]]:outline-none [&_[data-highlighted]]:bg-ui-hover [&_[data-disabled]]:opacity-50"
+                    >
+                      <DropdownMenuItem :disabled="example || busy" @select="ask('cherry-pick', { target: selectedCommit.id })">Cherry-pick</DropdownMenuItem>
+                      <DropdownMenuItem :disabled="example || busy" @select="ask('revert', { target: selectedCommit.id })">Revert</DropdownMenuItem>
+                      <DropdownMenuItem :disabled="example || busy" @select="ask('reset', { target: selectedCommit.id })">Reset to here</DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenuPortal>
+                </DropdownMenuRoot>
               </div>
               <div
                 v-if="historyTab === 'commit'"
@@ -2688,9 +2868,13 @@ onUnmounted(() => {
           Your branches, changes, and agent conversations.<br />One focused
           workspace, built around your code.
         </p>
-        <p>
-          Choose <strong>Repositories → Open repository</strong> to get
-          started.<br /><kbd
+        <AppButton v-if="showRepositoryTabs && !desktop()" class="mb-[20px]" @click="w.showExample()">
+          <Layers :size="15" />Explore example workspace
+        </AppButton>
+        <p v-else>
+          <template v-if="showRepositoryTabs">Select <strong>+</strong> in the repository tabs to get started.</template>
+          <template v-else>Choose <strong>Repositories → Open repository</strong> to get started.</template>
+          <br /><kbd
             class="[:where(&)]:font-['Cascadia_Code',_'JetBrains_Mono',_Consolas,_monospace] [:where(&)]:text-[10px] [:where(&)]:text-[var(--muted)] [:where(&)]:font-normal [:where(&)]:whitespace-nowrap"
             >Ctrl O</kbd
           >
@@ -2730,7 +2914,8 @@ onUnmounted(() => {
       </AppButton>
     </div>
     <ContextMenu ref="sidebarMenu" @error="error = $event" />
-    <AppSettings v-if="settingsOpen" v-model:hide-snoozed="hideSnoozed" v-model:auto-close-settled="autoCloseSettled" :sync-enabled="chat?.syncEnabled" :sync-error="chat?.syncError" @sync="chat?.setThreadSync($event)" :theme="theme" :error="themeError" :t3-connected="t3Connected" :t3-origin="chat?.origin" :t3-error="chat?.connectionError" :pair-t3="chat?.pair" :category="settingsCategory" @theme="setTheme" @close="settingsOpen = false; settingsCategory = 'appearance'" />
+    <GitQuickLaunch v-if="quickLaunchOpen" :commands="quickLaunchCommands" @close="quickLaunchOpen = false" @select="runQuickLaunch" />
+    <AppSettings v-if="settingsOpen" v-model:compact-mode="compactMode" v-model:show-repository-tabs="showRepositoryTabs" v-model:sidebar-section-order="sidebarSectionOrder" v-model:double-click-branch-checkout="doubleClickBranchCheckout" v-model:git-toolbar-position="gitToolbarPosition" v-model:hide-snoozed="hideSnoozed" v-model:auto-close-settled="autoCloseSettled" :sync-enabled="chat?.syncEnabled" :sync-error="chat?.syncError" @sync="chat?.setThreadSync($event)" :theme="theme" :error="themeError" :t3-connected="t3Connected" :t3-origin="chat?.origin" :t3-error="chat?.connectionError" :pair-t3="chat?.pair" :category="settingsCategory" @theme="setTheme" @close="settingsOpen = false; settingsCategory = 'appearance'" />
     <Teleport to="body">
       <CloseChatDialog
         v-if="closingChat"

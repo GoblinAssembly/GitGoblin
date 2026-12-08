@@ -17,6 +17,7 @@ const props = defineProps<{
   repositoryName: (path: string) => string;
   actions: (thread: T3Thread) => ContextMenuItem[];
   disabled: boolean;
+  example?: boolean;
 }>();
 const emit = defineEmits<{
   select: [id: string];
@@ -214,10 +215,10 @@ defineExpose({ openAll, closePicker: () => (pickerOpen.value = false) });
                 role="tab"
                 aria-haspopup="menu"
                 :aria-selected="selected === thread.id"
-                aria-controls="git-workspace"
+                aria-controls="conversation-panel"
                 :tabindex="selected === thread.id ? 0 : -1"
                 :disabled="disabled"
-                :title="`${root(thread)}\n${thread.worktreePath || ''}\n${thread.title}`"
+                :title="`${thread.title}\n${name(thread)}${worktree(thread) ? ` · ${worktree(thread)}` : ''}\n${thread.worktreePath || root(thread)}`"
                 @keydown="tabKey($event, thread.id)"
               >
                 <ChatStatus
@@ -262,7 +263,7 @@ defineExpose({ openAll, closePicker: () => (pickerOpen.value = false) });
           <span
             v-if="!tabs.length"
             class="empty-tabs py-0 px-[5px] text-[var(--fg-secondary)] text-[12px]"
-            >Open a chat to get started</span
+            >{{ example ? "Example conversation" : "No chat open" }}</span
           >
         </div></TabsList
       >

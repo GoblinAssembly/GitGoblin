@@ -4,6 +4,7 @@ export interface BranchNode {
   name: string;
   path: string;
   branch?: GitRef;
+  remote?: string;
   children: BranchNode[];
 }
 
@@ -28,6 +29,23 @@ export function branchTree(refs: GitRef[], prefix: string): BranchNode[] {
     Number(!!b.children.length) - Number(!!a.children.length) || a.name.localeCompare(b.name),
   ).map((node) => ({ ...node, children: sort(node.children) }));
   return sort(root);
+}
+
+export function remoteBranchTree(refs: GitRef[], names: string[]): BranchNode[] {
+  const prefix = "refs/remotes/";
+  const ordered = [...names].sort((a, b) => b.length - a.length);
+  const groups = new Map(names.map(name => [name, [] as GitRef[]]));
+  const ungrouped: GitRef[] = [];
+  for (const ref of refs) {
+    const remote = ordered.find(name => ref.name.startsWith(`${prefix}${name}/`));
+    (remote ? groups.get(remote)! : ungrouped).push(ref);
+  }
+  return [
+    ...names.map(name => ({
+      name, path: name, remote: name, children: branchTree(groups.get(name)!, `${prefix}${name}/`),
+    })),
+    ...branchTree(ungrouped, prefix),
+  ].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function comparisonBase(snapshot: Snapshot, preferred: string): string {

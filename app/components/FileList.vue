@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import FileTypeIcon from "./FileTypeIcon.vue";
-import { computed, ref, watch, onMounted, onUnmounted, nextTick } from "vue";
+import { computed, inject, ref, watch, onMounted, onUnmounted, nextTick, type Ref } from "vue";
 import { ChevronRight, ChevronDown, Folder } from "lucide-vue-next";
 import { fileChange, fileTree, type FileNode } from "~/lib/files";
 import type { FileStatus } from "~/lib/types";
@@ -180,6 +180,8 @@ const rows = computed(() => {
   return result;
 });
 const list = ref<HTMLElement>();
+const compactMode = inject<Ref<boolean> | null>("compactMode", null);
+const rowHeight = computed(() => compactMode?.value ? 20 : 25);
 const scrollTop = ref(0), viewportHeight = ref(400);
 let scrollParent: HTMLElement | undefined;
 let resize: ResizeObserver | undefined;
@@ -192,9 +194,9 @@ function measureViewport() {
   viewportHeight.value = scrollParent.clientHeight;
 }
 const windowStart = computed(() => rows.value.length > 200
-  ? Math.min(Math.max(0, rows.value.length - 1), Math.max(0, Math.floor(scrollTop.value / 25) - 10)) : 0);
+  ? Math.min(Math.max(0, rows.value.length - 1), Math.max(0, Math.floor(scrollTop.value / rowHeight.value) - 10)) : 0);
 const windowEnd = computed(() => rows.value.length > 200
-  ? Math.min(rows.value.length, windowStart.value + Math.ceil(viewportHeight.value / 25) + 20) : rows.value.length);
+  ? Math.min(rows.value.length, windowStart.value + Math.ceil(viewportHeight.value / rowHeight.value) + 20) : rows.value.length);
 const visibleRows = computed(() => rows.value.slice(windowStart.value, windowEnd.value));
 onMounted(() => {
   scrollParent = list.value?.closest('.file-list') as HTMLElement | undefined;
@@ -208,7 +210,7 @@ onUnmounted(() => {
   scrollParent?.removeEventListener('scroll', measureViewport);
   resize?.disconnect();
 });
-watch(rows, async () => { await nextTick(); measureViewport(); });
+watch([rows, rowHeight], measureViewport, { flush: "post" });
 async function navigate(event: KeyboardEvent) {
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
   const target = (event.target as HTMLElement).closest<HTMLElement>('[data-path]');
@@ -218,10 +220,10 @@ async function navigate(event: KeyboardEvent) {
   const index = event.key === 'Home' ? 0 : event.key === 'End' ? rows.value.length - 1
     : Math.max(0, Math.min(rows.value.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
   if (scrollParent && list.value) {
-    const top = listTop() + index * 25;
+    const top = listTop() + index * rowHeight.value;
     if (top < scrollParent.scrollTop) scrollParent.scrollTop = top;
-    else if (top + 25 > scrollParent.scrollTop + scrollParent.clientHeight)
-      scrollParent.scrollTop = top + 25 - scrollParent.clientHeight;
+    else if (top + rowHeight.value > scrollParent.scrollTop + scrollParent.clientHeight)
+      scrollParent.scrollTop = top + rowHeight.value - scrollParent.clientHeight;
     measureViewport();
   }
   await nextTick();
@@ -248,8 +250,8 @@ function toggle(path: string) {
       {{ mode === "staged" ? "Unstage selected" : "Stage selected" }}
     </AppButton>
   </div>
-  <ul ref="list" class="compact-files select-none list-none m-0 p-0" @keydown="navigate">
-    <li v-if="windowStart" aria-hidden="true" :style="{ height: `${windowStart * 25}px` }" />
+  <ul ref="list" class="compact-files select-none list-none m-0 p-0" :style="{ '--file-row-height': `${rowHeight}px` }" @keydown="navigate">
+    <li v-if="windowStart" aria-hidden="true" :style="{ height: `${windowStart * rowHeight}px` }" />
     <li
       v-for="(row, rowIndex) in visibleRows"
       :key="row.path"
@@ -260,7 +262,7 @@ function toggle(path: string) {
       @contextmenu="openMenu($event, row)"
     >
       <AppButton
-        class="compact-file-row transition-none [.segmented_button&.active]:bg-[var(--hover)] [.segmented_button&.active]:text-[var(--fg)] [.segmented_button&.active]:shadow-[0_1px_3px_#0004] flex-1 min-w-0 flex w-full min-h-[25px] h-[25px] py-[3px] px-[8px] gap-[6px] text-left justify-start rounded-[4px] [&.folder]:text-[var(--fg-secondary)] text-[var(--fg-secondary)] text-[12px] [&.active]:bg-[var(--selection)] [&.active]:text-[var(--fg)] [&>svg]:text-[var(--muted)] [&.folder>svg:last-of-type]:text-[var(--accent)]"
+        class="compact-file-row transition-none [.segmented_button&.active]:bg-[var(--hover)] [.segmented_button&.active]:text-[var(--fg)] [.segmented_button&.active]:shadow-[0_1px_3px_#0004] flex-1 min-w-0 flex w-full min-h-[var(--file-row-height)] h-[var(--file-row-height)] py-[3px] px-[8px] gap-[6px] text-left justify-start rounded-[4px] [&.folder]:text-[var(--fg-secondary)] text-[var(--fg-secondary)] text-[12px] [&.active]:bg-[var(--selection)] [&.active]:text-[var(--fg)] [&>svg]:text-[var(--muted)] [&.folder>svg:last-of-type]:text-[var(--accent)]"
         :class="[
           { active: row.file && picked.has(row.path), folder: !row.file },
         ]"
@@ -318,7 +320,7 @@ function toggle(path: string) {
         {{ mode === "staged" ? "Unstage" : "Stage" }}
       </AppButton>
     </li>
-    <li v-if="windowEnd < rows.length" aria-hidden="true" :style="{ height: `${(rows.length - windowEnd) * 25}px` }" />
+    <li v-if="windowEnd < rows.length" aria-hidden="true" :style="{ height: `${(rows.length - windowEnd) * rowHeight}px` }" />
   </ul>
   <ContextMenu ref="menu" @error="emit('error', $event)" />
 </template>

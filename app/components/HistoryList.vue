@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onUnmounted } from "vue";
+import { computed, inject, ref, watch, onMounted, onUnmounted, type Ref } from "vue";
 import { historyRefs } from "~/lib/history-refs";
 import { commitGraph } from "~/lib/graph";
 import type { Commit } from "~/lib/types";
@@ -17,19 +17,20 @@ const emit = defineEmits<{
 const list = ref<HTMLElement>();
 const scroll = ref(0),
   height = ref(400);
-const rowHeight = 22,
-  headerHeight = 24;
+const compactMode = inject<Ref<boolean> | null>("compactMode", null);
+const rowHeight = computed(() => compactMode?.value ? 18 : 22);
+const headerHeight = computed(() => compactMode?.value ? 20 : 24);
 const graph = computed(() => commitGraph(props.commits));
 const graphWidth = computed(() =>
   graph.value.reduce((width, row) => Math.max(width, row.width * 12 + 10), 24),
 );
 const start = computed(() =>
-  Math.max(0, Math.floor((scroll.value - headerHeight) / rowHeight) - 15),
+  Math.max(0, Math.floor((scroll.value - headerHeight.value) / rowHeight.value) - 15),
 );
 const end = computed(() =>
   Math.min(
     props.commits.length,
-    start.value + Math.ceil(height.value / rowHeight) + 30,
+    start.value + Math.ceil(height.value / rowHeight.value) + 30,
   ),
 );
 const visible = computed(() =>
@@ -63,6 +64,17 @@ watch(
     scroll.value = 0;
   },
 );
+function reveal(index: number) {
+  const el = list.value;
+  if (!el || index < 0) return;
+  const top = index * rowHeight.value;
+  if (top < el.scrollTop) el.scrollTop = top;
+  else if (top + rowHeight.value > el.scrollTop + el.clientHeight - headerHeight.value)
+    el.scrollTop = top + rowHeight.value - el.clientHeight + headerHeight.value;
+  scroll.value = el.scrollTop;
+}
+defineExpose({ revealCommit: (id: string) => reveal(props.commits.findIndex(commit => commit.id === id)) });
+
 function navigate(event: KeyboardEvent) {
   if (
     !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) ||
@@ -86,14 +98,8 @@ function navigate(event: KeyboardEvent) {
             ),
           );
   emit("select", props.commits[index]!);
-  const el = list.value;
-  if (el) {
-    const top = index * rowHeight;
-    if (top < el.scrollTop) el.scrollTop = top;
-    else if (top + rowHeight > el.scrollTop + el.clientHeight - headerHeight)
-      el.scrollTop = top + rowHeight - el.clientHeight + headerHeight;
-    el.focus({ preventScroll: true });
-  }
+  reveal(index);
+  list.value?.focus({ preventScroll: true });
 }
 </script>
 
@@ -104,12 +110,12 @@ function navigate(event: KeyboardEvent) {
     tabindex="0"
     aria-label="Commit history"
     :aria-busy="loading"
-    :style="{ '--graph-width': `${graphWidth}px` }"
+    :style="{ '--graph-width': `${graphWidth}px`, '--history-row-height': `${rowHeight}px`, '--history-header-height': `${headerHeight}px` }"
     @scroll="onScroll"
     @keydown="navigate"
   >
     <div
-      class="history-columns grid grid-cols-[var(--graph-width)_minmax(120px,_1fr)_140px_65px_130px] items-center w-full gap-[8px] py-0 px-[8px] text-left rounded-none text-[8px] tracking-[1px] text-[var(--muted)] border-t-[1px] border-solid border-t-[var(--line)] border-b-[1px] border-b-[var(--line)] sticky top-0 bg-[var(--panel)] z-[1] min-w-[620px] h-[24px] box-border"
+      class="history-columns grid grid-cols-[var(--graph-width)_minmax(120px,_1fr)_140px_65px_130px] items-center w-full gap-[8px] py-0 px-[8px] text-left rounded-none text-[8px] tracking-[1px] text-[var(--muted)] border-t-[1px] border-solid border-t-[var(--line)] border-b-[1px] border-b-[var(--line)] sticky top-0 bg-[var(--panel)] z-[1] min-w-[620px] h-[var(--history-header-height)] box-border"
     >
       <span>GRAPH</span><span>COMMIT</span><span>AUTHOR</span><span>HASH</span
       ><span>DATE</span>
@@ -118,7 +124,7 @@ function navigate(event: KeyboardEvent) {
     <AppButton
       v-for="(commit, i) in visible"
       :key="commit.id"
-      class="commit-row [.segmented_button&.active]:bg-[var(--hover)] [.segmented_button&.active]:text-[var(--fg)] [.segmented_button&.active]:shadow-[0_1px_3px_#0004] grid grid-cols-[var(--graph-width)_minmax(120px,_1fr)_140px_65px_130px] items-center w-full gap-[8px] py-0 px-[8px] text-left rounded-none h-[22px] text-[11px] border-b-[1px] border-solid border-b-[var(--line)] [&.active]:bg-[var(--raised)] [&.active]:text-[var(--fg)] [&_code]:text-[10px] [&_code]:text-[var(--muted)] min-w-[620px] min-h-[22px] border-0"
+      class="commit-row [.segmented_button&.active]:bg-[var(--hover)] [.segmented_button&.active]:text-[var(--fg)] [.segmented_button&.active]:shadow-[0_1px_3px_#0004] grid grid-cols-[var(--graph-width)_minmax(120px,_1fr)_140px_65px_130px] items-center w-full gap-[8px] py-0 px-[8px] text-left rounded-none h-[var(--history-row-height)] text-[11px] border-b-[1px] border-solid border-b-[var(--line)] [&.active]:bg-[var(--selection)] [&.active]:text-[var(--fg)] [&.active]:shadow-[inset_2px_0_var(--accent)] [&_code]:text-[10px] [&_code]:text-[var(--muted)] min-w-[620px] min-h-[var(--history-row-height)] border-0"
       :class="[{ active: selected === commit.id }]"
       :aria-current="selected === commit.id ? 'true' : undefined"
       aria-haspopup="menu"
@@ -127,7 +133,7 @@ function navigate(event: KeyboardEvent) {
       @keydown.context-menu.prevent="emit('context', $event, commit)"
       @click="emit('select', commit)"
     >
-      <HistoryGraph :row="graph[start + i]!" />
+      <HistoryGraph :row="graph[start + i]!" :height="rowHeight" />
       <span
         class="commit-subject overflow-hidden text-ellipsis whitespace-nowrap flex items-center gap-[6px]"
         :title="`${commit.refs ? commit.refs + '\n' : ''}${commit.subject}`"

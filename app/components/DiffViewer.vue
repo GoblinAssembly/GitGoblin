@@ -6,12 +6,16 @@ import {
   computed,
   ref,
   shallowRef,
+  inject,
+  type Ref,
   watch,
   onMounted,
+  onBeforeUnmount,
   onUnmounted,
   nextTick,
 } from "vue";
-import { Check, Eye, FileCode2, LoaderCircle } from "lucide-vue-next";
+import { Check, Eye, FileCode2, LoaderCircle, ChevronDown } from "lucide-vue-next";
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from "reka-ui";
 import { diffFileStatus } from "~/lib/diff-files";
 import { diffGeometry, diffViewport } from "~/lib/diff-geometry";
 import { createDiffSession, type DiffViewRequest } from "~/lib/diff-session";
@@ -28,6 +32,8 @@ const props = defineProps<{
   repo?: string;
   target?: string;
   version?: string;
+  scrollKey?: string;
+  readScrollPosition?: (key: string) => number | undefined;
 }>();
 const syntax = shallowRef<DiffSyntax>({});
 const scroller = ref<HTMLElement>();
@@ -55,6 +61,7 @@ onUnmounted(() => worker?.terminate());
 watch(() => [props.text, props.path], highlight);
 const emit = defineEmits<{
   patch: [text: string];
+  scrollPosition: [key: string, position: number];
   editContext: [text: string];
   "update:wholeFile": [value: boolean];
 }>();
@@ -102,21 +109,37 @@ async function openSelectionMenu(event: MouseEvent) {
   event.preventDefault();
   editSelection = `Selected code for the requested edit. Original/deleted lines may no longer exist in the current file.\n${snippets.join("\n")}`;
   selectionMenu.value?.open(event, [
-    { label: "Ask T3 to edit selection", run: editInChat },
+    { label: "Ask T3 to edit selection", restoreFocus: false, run: editInChat },
   ]);
 }
 function editInChat() {
-  selectionMenu.value?.close();
   emit("editContext", editSelection);
 }
 const scroll = ref(0),
-  viewportHeight = ref(600);
+  viewportHeight = ref(600),
+  viewportWidth = ref(0);
 function onScroll() {
   if (scroller.value) {
     scroll.value = scroller.value.scrollTop;
     viewportHeight.value = scroller.value.clientHeight;
+    viewportWidth.value = scroller.value.clientWidth;
   }
 }
+let visibleScrollKey: string | undefined;
+function rememberScroll() {
+  if (visibleScrollKey && scroller.value)
+    emit("scrollPosition", visibleScrollKey, scroller.value.scrollTop);
+}
+function handleDiffScroll() {
+  onScroll();
+  if (visibleScrollKey === props.scrollKey && !props.loading && !preparing.value && props.text)
+    rememberScroll();
+}
+watch(() => props.scrollKey, () => {
+  rememberScroll();
+  visibleScrollKey = undefined;
+});
+onBeforeUnmount(rememberScroll);
 let resize: ResizeObserver | undefined;
 onMounted(() => {
   resize = new ResizeObserver(onScroll);
@@ -124,6 +147,7 @@ onMounted(() => {
 });
 onUnmounted(() => resize?.disconnect());
 const geometry = shallowRef(diffViewport(diffGeometry('', 'split', 23, 11), 0, 600, 23));
+const large = computed(() => geometry.value.large);
 const selectedFile = ref("");
 const navigationFiles = computed(() => geometry.value.navigationFiles);
 const markdownPath = computed(() => props.path || selectedFile.value || (navigationFiles.value.length === 1 ? navigationFiles.value[0]?.path : ""));
@@ -175,11 +199,31 @@ watch(selectedFile, async () => {
   onScroll();
 });
 const formatJson = ref(false);
-const wrapLines = ref(false);
+const wrapPreference = ref<boolean>();
 const fontSize = ref(11);
-const rowHeight = computed(() => fontSize.value + 12);
+const compactMode = inject<Ref<boolean> | null>("compactMode", null);
+const rowHeight = computed(() => fontSize.value + (compactMode?.value ? 6 : 12));
+const hunkHeadingHeight = computed(() => compactMode?.value ? 28 : 42);
+type DiffLayout = "unified" | "split";
+const layoutPreference = ref<DiffLayout>();
+const layout = computed(() => layoutPreference.value ?? (viewportWidth.value >= 760 ? "split" : "unified"));
+const wrapLines = computed(() => !large.value && (wrapPreference.value ?? (
+  layout.value === "unified" && viewportWidth.value > 0 && viewportWidth.value < 520
+)));
+function setLayout(preference?: DiffLayout) {
+  layoutPreference.value = preference;
+  try {
+    if (preference) localStorage.setItem("gitgoblin.diffLayout", preference);
+    else localStorage.removeItem("gitgoblin.diffLayout");
+  } catch {
+    /* Keep the layout preference in memory. */
+  }
+}
 onMounted(() => {
   try {
+    const savedLayout = localStorage.getItem("gitgoblin.diffLayout");
+    if (savedLayout === "split" || savedLayout === "unified")
+      layoutPreference.value = savedLayout;
     const saved = Number(localStorage.getItem("gitgoblin.diffFontSize"));
     if (Number.isInteger(saved) && saved >= 9 && saved <= 20)
       fontSize.value = saved;
@@ -196,7 +240,6 @@ watch(fontSize, async (size) => {
   await nextTick();
   onScroll();
 });
-const layout = ref("split");
 const horizontalScroll = ref({ left: 0, right: 0 });
 const horizontalWidth = ref({ left: 0, right: 0 });
 function scrollSide(side: "left" | "right", event: Event) {
@@ -227,35 +270,35 @@ watch(
 );
 onUnmounted(() => horizontalResize?.disconnect());
 // The worker retains full lines and returns only the current viewport.
-const large = computed(() => geometry.value.large);
 let geometryWorker: Worker | undefined;
 let workerText = '';
 let localSession = createDiffSession();
 let viewRequest = 0, requestId = 0;
-let pendingPatch: { id: number; text: string; path?: string; mode: string } | undefined;
+let pendingPatch: { id: number; text: string; path?: string; mode: string; repo?: string; version?: string } | undefined;
 const preparing = ref(false), patching = ref(false);
 function receiveGeometry(data: ReturnType<ReturnType<typeof createDiffSession>>) {
   if (pendingPatch?.id === data.id) {
     const current = pendingPatch;
     pendingPatch = undefined;
     patching.value = false;
-    if (current.text !== props.text || current.path !== props.path || current.mode !== props.mode) return;
+    if (current.repo !== props.repo || current.path !== props.path || current.mode !== props.mode) return;
+    if (props.disabled || props.loading || current.text !== props.text || current.version !== props.version) {
+      error.value = "The diff changed while preparing the selection. Review the current diff and try again.";
+      return;
+    }
     if (data.error) error.value = data.error;
     else if (data.patch) emit('patch', data.patch);
     return;
   }
   if (data.id !== viewRequest) return;
-  if (data.view) {
-    geometry.value = data.view;
-    if (data.view.large) wrapLines.value = false;
-  }
+  if (data.view) geometry.value = data.view;
   if (data.error) error.value = data.error;
   preparing.value = false;
 }
 function requestGeometry(rebuild = false) {
   const text = props.text;
   const request: DiffViewRequest = { id: ++requestId, layout: layout.value, rowHeight: rowHeight.value,
-    fontSize: fontSize.value, selectedFile: selectedFile.value, scroll: scroll.value, height: viewportHeight.value };
+    fontSize: fontSize.value, hunkHeadingHeight: hunkHeadingHeight.value, selectedFile: selectedFile.value, scroll: scroll.value, height: viewportHeight.value };
   viewRequest = request.id;
   if (rebuild) preparing.value = true;
   if (text.length <= 300_000 || typeof Worker === 'undefined') {
@@ -276,14 +319,14 @@ function requestGeometry(rebuild = false) {
         if (geometryWorker !== worker) return;
         worker.terminate(); geometryWorker = undefined;
         pendingPatch = undefined; patching.value = false;
-        receiveGeometry(localSession({ ...request, id: viewRequest, text, layout: layout.value, rowHeight: rowHeight.value, fontSize: fontSize.value, selectedFile: selectedFile.value, scroll: scroll.value, height: viewportHeight.value }));
+        receiveGeometry(localSession({ ...request, id: viewRequest, text, layout: layout.value, rowHeight: rowHeight.value, fontSize: fontSize.value, hunkHeadingHeight: hunkHeadingHeight.value, selectedFile: selectedFile.value, scroll: scroll.value, height: viewportHeight.value }));
       };
       request.text = text;
     } catch { geometryWorker = undefined; receiveGeometry(localSession({ ...request, text })); return; }
   }
   geometryWorker.postMessage(request);
 }
-watch(() => [props.text, layout.value, rowHeight.value, fontSize.value, selectedFile.value], () => requestGeometry(true), { immediate: true });
+watch(() => [props.text, layout.value, rowHeight.value, fontSize.value, hunkHeadingHeight.value, selectedFile.value], () => requestGeometry(true), { immediate: true });
 watch([scroll, viewportHeight], () => requestGeometry());
 onUnmounted(() => geometryWorker?.terminate());
 const files = computed(() => geometry.value.files);
@@ -320,6 +363,10 @@ watch(
     )
       jumpToChangePending = !!props.wholeFile;
     if (!jumpToChangePending || props.loading || preparing.value || !props.text) return;
+    if (props.scrollKey && visibleScrollKey !== props.scrollKey && props.readScrollPosition?.(props.scrollKey) !== undefined) {
+      jumpToChangePending = false;
+      return;
+    }
     await nextTick();
     const el = scroller.value;
     if (!jumpToChangePending || !props.wholeFile || props.loading || !el)
@@ -338,6 +385,18 @@ watch(
         : undefined;
     if (offset === undefined) return;
     el.scrollTop = Math.max(0, offset - el.clientHeight / 3);
+    onScroll();
+  },
+  { immediate: true, flush: "post" },
+);
+watch(
+  [() => props.scrollKey, () => props.text, () => props.loading, preparing, scroller],
+  ([key, text, loading, pending, el]) => {
+    if (!text || !el) visibleScrollKey = undefined;
+    if (!key || !text || loading || pending || !el || visibleScrollKey === key) return;
+    const saved = props.readScrollPosition?.(key);
+    if (saved !== undefined || !props.wholeFile) el.scrollTop = saved ?? 0;
+    visibleScrollKey = key;
     onScroll();
   },
   { immediate: true, flush: "post" },
@@ -362,7 +421,7 @@ function stage(indices?: number[], hunkStart?: number) {
   if (preparing.value || patching.value) return;
   error.value = '';
   const request = { id: ++requestId, patch: true as const, indices: indices || [...selected.value], hunkStart, reverse: props.mode === 'staged' };
-  pendingPatch = { id: request.id, text: props.text, mode: props.mode, path: props.path };
+  pendingPatch = { id: request.id, text: props.text, mode: props.mode, path: props.path, repo: props.repo, version: props.version };
   patching.value = true;
   if (geometryWorker) geometryWorker.postMessage(request);
   else receiveGeometry(localSession(request));
@@ -374,11 +433,12 @@ function stage(indices?: number[], hunkStart?: number) {
     :style="{
       '--diff-font-size': `${fontSize}px`,
       '--diff-row-height': `${rowHeight}px`,
+      '--diff-hunk-heading-height': `${hunkHeadingHeight}px`,
     }"
     :class="{
       'side-by-side': layout === 'split',
       'large-diff': large,
-      'wrap-lines': wrapLines && !large,
+      'wrap-lines': wrapLines,
     }"
   >
     <div
@@ -391,67 +451,60 @@ function stage(indices?: number[], hunkStart?: number) {
       >
         <AppButton
           :aria-pressed="layout === 'unified'"
-          @click="layout = 'unified'"
+          @click="setLayout('unified')"
         >
           Unified
         </AppButton>
-        <AppButton :aria-pressed="layout === 'split'" @click="layout = 'split'">
+        <AppButton :aria-pressed="layout === 'split'" @click="setLayout('split')">
           Side by side
         </AppButton>
       </div>
       <AppButton
         class="small wrap-toggle text-[11px] py-[4px] px-[7px] [border-color:var(--line)] rounded-[4px] [&[aria-pressed='true']]:bg-[var(--raised)] [&[aria-pressed='true']]:text-[var(--fg)]"
-        :aria-pressed="wrapLines && !large"
+        :aria-pressed="wrapLines"
         :disabled="large"
         :title="large ? 'Wrapping is unavailable for large diffs' : undefined"
-        @click="wrapLines = !wrapLines"
+        @click="wrapPreference = !wrapLines"
       >
         Wrap lines
       </AppButton>
-      <AppButton
-        class="small"
-        :aria-pressed="formatJson && !large"
-        :disabled="large"
-        :title="large ? 'JSON formatting is unavailable for large diffs' : 'Expand single-line JSON objects and arrays in this view'"
-        @click="formatJson = !formatJson"
-      >
-        Format JSON
-      </AppButton>
-      <AppButton
-        v-if="wholeFile !== undefined"
-        class="small text-[11px] py-[4px] px-[7px] [border-color:var(--line)] rounded-[4px]"
-        :aria-pressed="wholeFile"
-        @click="emit('update:wholeFile', !wholeFile)"
-      >
-        Whole file
-      </AppButton>
-      <div
-        class="diff-font-controls flex items-center shrink-0 gap-[3px] [&_output]:min-w-[28px] [&_output]:text-center [&_output]:text-[10px]"
-        role="group"
-        aria-label="Diff font size"
-      >
-        <AppButton
-          class="small text-[11px] py-[4px] px-[7px] [border-color:var(--line)] rounded-[4px]"
-          aria-label="Decrease diff font size"
-          title="Decrease diff font size"
-          :disabled="fontSize <= 9"
-          @click="fontSize--"
-        >
-          A−
-        </AppButton>
-        <output aria-label="Diff font size" aria-live="polite"
-          >{{ fontSize }}px</output
-        >
-        <AppButton
-          class="small text-[11px] py-[4px] px-[7px] [border-color:var(--line)] rounded-[4px]"
-          aria-label="Increase diff font size"
-          title="Increase diff font size"
-          :disabled="fontSize >= 20"
-          @click="fontSize++"
-        >
-          A+
-        </AppButton>
-      </div>
+      <PopoverRoot>
+        <PopoverTrigger as-child>
+          <AppButton class="small gap-[5px] py-[4px] px-[7px]">
+            View options <ChevronDown :size="13" aria-hidden="true" />
+          </AppButton>
+        </PopoverTrigger>
+        <PopoverPortal>
+          <PopoverContent
+            aria-label="Diff view options"
+            align="start"
+            :side-offset="5"
+            :collision-padding="8"
+            class="z-[120] min-w-[190px] rounded-[8px] border border-ui-border bg-ui-menu p-[5px] text-[12px] text-ui-text shadow-lg [&_button]:py-[5px] [&_button]:px-[8px] [&_button[aria-pressed='true']]:bg-[var(--selection)] [&_button[aria-pressed='true']]:text-[var(--fg)]"
+          >
+            <div class="grid gap-[2px] [&>button]:justify-start">
+              <AppButton :aria-pressed="!layoutPreference" @click="setLayout()">Automatic layout</AppButton>
+              <AppButton
+                v-if="wholeFile !== undefined"
+                :aria-pressed="wholeFile"
+                @click="emit('update:wholeFile', !wholeFile)"
+              >Whole file</AppButton>
+              <AppButton
+                :aria-pressed="formatJson && !large"
+                :disabled="large"
+                :title="large ? 'JSON formatting is unavailable for large diffs' : 'Expand single-line JSON objects and arrays in this view'"
+                @click="formatJson = !formatJson"
+              >Format JSON</AppButton>
+            </div>
+            <div class="mt-[4px] flex items-center gap-[3px] border-t border-ui-border pt-[4px] px-[3px]" role="group" aria-label="Diff font size">
+              <span class="mr-auto">Font size</span>
+              <AppButton aria-label="Decrease diff font size" :disabled="fontSize <= 9" @click="fontSize--">A−</AppButton>
+              <output class="min-w-[26px] text-center tabular-nums" aria-label="Diff font size" aria-live="polite">{{ fontSize }}px</output>
+              <AppButton aria-label="Increase diff font size" :disabled="fontSize >= 20" @click="fontSize++">A+</AppButton>
+            </div>
+          </PopoverContent>
+        </PopoverPortal>
+      </PopoverRoot>
       <LoaderCircle
         class="spin diff-loading animate-spin [visibility:hidden] shrink-0 [&.visible]:[visibility:visible]"
         :class="{ visible: loading || patching }"
@@ -485,6 +538,7 @@ function stage(indices?: number[], hunkStart?: number) {
     </div>
     <div
       v-if="error"
+      role="alert"
       class="inline-error text-[var(--danger)] bg-[var(--danger-bg)] py-[10px] px-[12px] text-[11px] leading-[1.7] whitespace-pre-wrap [overflow-wrap:anywhere]"
     >
       {{ error }}
@@ -517,7 +571,7 @@ function stage(indices?: number[], hunkStart?: number) {
           ref="scroller"
           class="diff-scroll overflow-auto flex-1 min-h-0 pb-[30px] [overflow-anchor:none] [.side-by-side_&]:overflow-x-hidden has-[.diff-empty]:flex has-[.diff-empty]:flex-col"
           @contextmenu="openSelectionMenu"
-          @scroll="onScroll"
+          @scroll="handleDiffScroll"
         >
           <div v-if="!text && !loading && !preparing" class="diff-empty m-auto py-[40px] px-[24px] text-center text-[var(--muted)] [&>svg]:box-content! [&>svg]:p-[16px] [&>svg]:mx-auto [&>svg]:mt-0 [&>svg]:mb-[16px] [&>svg]:border [&>svg]:border-solid [&>svg]:border-[var(--line)] [&>svg]:rounded-[14px] [&>svg]:bg-[var(--panel)] [&>svg]:text-[var(--accent)] [&_h3]:mt-0 [&_h3]:mx-0 [&_h3]:mb-[8px] [&_h3]:text-[16px] [&_h3]:font-medium [&_h3]:text-[var(--fg)] [&_h3]:tracking-[-.3px] [&_p]:m-0 [&_p]:text-[12px] [&_p]:leading-[1.6]" role="status">
             <FileCode2 :size="26" aria-hidden="true" />
@@ -553,7 +607,7 @@ function stage(indices?: number[], hunkStart?: number) {
                 :data-file="props.path || diffFileStatus(file.header)?.path || file.header.split('\n')[0]"
               >
                 <div
-                  class="hunk-header min-h-[42px] flex items-center justify-between gap-[15px] py-[7px] px-[12px] bg-[var(--panel)] text-[var(--muted)] text-[10px] border-t-[1px] border-solid border-t-[var(--line)] border-b-[1px] border-b-[var(--line)] mt-[8px] mx-0 mb-0 [&_button]:text-[9px] [&_button]:bg-[var(--selection)] [&_button]:text-[var(--fg-secondary)] [&_button]:[border-color:var(--line)] [.large-diff_&]:h-[42px]"
+                  class="hunk-header min-h-[var(--diff-hunk-heading-height)] flex items-center justify-between gap-[15px] py-[7px] px-[12px] bg-[var(--panel)] text-[var(--muted)] text-[10px] border-t-[1px] border-solid border-t-[var(--line)] border-b-[1px] border-b-[var(--line)] mt-[8px] mx-0 mb-0 [&_button]:text-[9px] [&_button]:bg-[var(--selection)] [&_button]:text-[var(--fg-secondary)] [&_button]:[border-color:var(--line)] [.large-diff_&]:h-[var(--diff-hunk-heading-height)]"
                 >
                   <code
                     class="[:where(&)]:font-['Cascadia_Code',_'JetBrains_Mono',_Consolas,_monospace]"
@@ -778,7 +832,7 @@ function stage(indices?: number[], hunkStart?: number) {
       <DiffOverview
         v-if="wholeFile"
         :scroller="scroller"
-        :revision="[text, layout, wrapLines, formatJson, fontSize]"
+        :revision="[text, layout, wrapLines, formatJson, fontSize, rowHeight]"
         :changes="large ? geometry.changes : undefined"
       />
     </div>

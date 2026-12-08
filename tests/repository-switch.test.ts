@@ -1,11 +1,79 @@
 import { expect, it, vi } from 'vitest';
-import { effectScope } from 'vue';
+import { effectScope, nextTick } from 'vue';
 import { useWorkbench } from '../app/composables/useWorkbench';
 import { demoSnapshot } from '../app/lib/demo';
 import { desktop, git, invoke } from '../app/lib/native';
 
 vi.mock('vue', async (original) => ({ ...await original<typeof import('vue')>(), onMounted: vi.fn(), onUnmounted: vi.fn() }));
 vi.mock('../app/lib/native', () => ({ desktop: vi.fn(() => true), git: vi.fn(), invoke: vi.fn(async () => []) }));
+
+it('restores each worktree’s local review against its fresh file list', async () => {
+  const main = { ...demoSnapshot, root: 'D:/project', files: [
+    { path: 'first.txt', index: ' ', worktree: 'M', conflict: false },
+    { path: 'shared.txt', index: 'M', worktree: ' ', conflict: false },
+  ] };
+  const linked = { ...main, root: 'D:/linked', files: [
+    { path: 'shared.txt', index: ' ', worktree: 'M', conflict: false },
+  ] };
+  vi.mocked(git).mockImplementation(async request => {
+    if (request.action === 'snapshot') return structuredClone(request.repo === main.root ? main : linked);
+    if (request.action === 'diff') return { text: request.path, fingerprint: request.repo };
+    return [];
+  });
+  const scope = effectScope();
+  const w = scope.run(() => useWorkbench())!;
+  try {
+    await w.openRepo(main.root);
+    w.mode.value = 'staged';
+    w.selected.value = 'shared.txt';
+    await nextTick();
+    w.compareBranch('main');
+    await nextTick();
+    await w.openRepo(linked.root);
+    expect([w.mode.value, w.selected.value]).toEqual(['working', 'shared.txt']);
+    await w.openRepo(main.root);
+    expect([w.mode.value, w.selected.value]).toEqual(['staged', 'shared.txt']);
+    await w.openRepo(linked.root);
+    main.files.pop();
+    await w.openRepo(main.root);
+    expect([w.mode.value, w.selected.value]).toEqual(['working', 'first.txt']);
+  } finally { scope.stop(); }
+});
+
+it('opens all commits and selects a branch tip beyond the first history page', async () => {
+  const commits = Array.from({ length: 520 }, (_, i) => ({
+    id: String(i).padStart(40, 'a'), parents: '', refs: '', author: 'Test', date: '', subject: `Commit ${i}`,
+  }));
+  const tip = commits[518]!;
+  vi.mocked(git).mockClear().mockImplementation(async request => {
+    if (request.action === 'history') {
+      const start = request.offset ?? 0;
+      return commits.slice(start, start + (request.limit ?? 500));
+    }
+    if (request.action === 'commit-diff') return 'tip diff';
+    throw new Error(`Unexpected Git action: ${request.action}`);
+  });
+  const scope = effectScope();
+  const workbench = scope.run(() => useWorkbench())!;
+  try {
+    workbench.repo.value = 'D:/project';
+    workbench.historyBranch.value = { name: 'refs/heads/other', mode: 'only' };
+    workbench.search.value = 'other';
+    await workbench.showBranchTip(tip.id);
+
+    expect(workbench.view.value).toBe('history');
+    expect(workbench.historyBranch.value).toBeUndefined();
+    expect(workbench.search.value).toBe('');
+    expect(workbench.commits.value).toEqual(commits);
+    expect(workbench.selectedCommit.value?.id).toBe(tip.id);
+    expect(vi.mocked(git).mock.calls.map(([request]) => [request.action, request.offset, request.target, request.text])).toEqual([
+      ['history', 0, undefined, ''],
+      ['history', 500, undefined, ''],
+      ['commit-diff', undefined, tip.id, undefined],
+    ]);
+    await vi.waitFor(() => expect(workbench.historyDiff.value).toBe('tip diff'));
+  } finally { scope.stop(); }
+});
 
 it('unblocks a loaded repository while recent-history persistence is still pending', async () => {
   let finish!: () => void;
