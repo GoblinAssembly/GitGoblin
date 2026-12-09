@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { formatJsonLine, parseDiffFiles } from "~/lib/diff";
 import { git } from "~/lib/native";
-import type { ContextMenuHandle } from "~/lib/context-menu";
 import {
   computed,
   ref,
@@ -62,59 +61,8 @@ watch(() => [props.text, props.path], highlight);
 const emit = defineEmits<{
   patch: [text: string];
   scrollPosition: [key: string, position: number];
-  editContext: [text: string];
   "update:wholeFile": [value: boolean];
 }>();
-const selectionMenu = ref<ContextMenuHandle>();
-let editSelection = "";
-async function openSelectionMenu(event: MouseEvent) {
-  const selection = window.getSelection();
-  if (!selection?.rangeCount || selection.isCollapsed || !scroller.value)
-    return;
-  const selectedRange = selection.getRangeAt(0);
-  if (
-    !scroller.value.contains(selectedRange.startContainer) ||
-    !scroller.value.contains(selectedRange.endContainer)
-  )
-    return;
-  const snippets: string[] = [];
-  let location = "";
-  for (const code of scroller.value.querySelectorAll(".diff-line code")) {
-    if (!selectedRange.intersectsNode(code)) continue;
-    const range = document.createRange();
-    range.selectNodeContents(code);
-    if (selectedRange.compareBoundaryPoints(Range.START_TO_START, range) > 0)
-      range.setStart(selectedRange.startContainer, selectedRange.startOffset);
-    if (selectedRange.compareBoundaryPoints(Range.END_TO_END, range) < 0)
-      range.setEnd(selectedRange.endContainer, selectedRange.endOffset);
-    const text = range.toString();
-    if (!text) continue;
-    const row = code.closest(".diff-line")!;
-    const source =
-      row.classList.contains("delete") ||
-      (row.classList.contains("split-cell") &&
-        row === row.parentElement?.firstElementChild)
-        ? "Original"
-        : "Modified";
-    const file =
-      code.closest(".hunk")?.getAttribute("data-file") || props.path || "";
-    const next = `${file} (${source}, ${props.mode} diff)`;
-    if (next !== location) {
-      snippets.push(`\n${next}:`);
-      location = next;
-    }
-    snippets.push(text);
-  }
-  if (!snippets.length) return;
-  event.preventDefault();
-  editSelection = `Selected code for the requested edit. Original/deleted lines may no longer exist in the current file.\n${snippets.join("\n")}`;
-  selectionMenu.value?.open(event, [
-    { label: "Ask T3 to edit selection", restoreFocus: false, run: editInChat },
-  ]);
-}
-function editInChat() {
-  emit("editContext", editSelection);
-}
 const scroll = ref(0),
   viewportHeight = ref(600),
   viewportWidth = ref(0);
@@ -406,7 +354,6 @@ const error = ref("");
 watch(
   () => props.text,
   () => {
-    selectionMenu.value?.close();
     selected.value = new Set();
     error.value = "";
     horizontalScroll.value = { left: 0, right: 0 };
@@ -570,7 +517,6 @@ function stage(indices?: number[], hunkStart?: number) {
         <div
           ref="scroller"
           class="diff-scroll overflow-auto flex-1 min-h-0 pb-[30px] [overflow-anchor:none] [.side-by-side_&]:overflow-x-hidden has-[.diff-empty]:flex has-[.diff-empty]:flex-col"
-          @contextmenu="openSelectionMenu"
           @scroll="handleDiffScroll"
         >
           <div v-if="!text && !loading && !preparing" class="diff-empty m-auto py-[40px] px-[24px] text-center text-[var(--muted)] [&>svg]:box-content! [&>svg]:p-[16px] [&>svg]:mx-auto [&>svg]:mt-0 [&>svg]:mb-[16px] [&>svg]:border [&>svg]:border-solid [&>svg]:border-[var(--line)] [&>svg]:rounded-[14px] [&>svg]:bg-[var(--panel)] [&>svg]:text-[var(--accent)] [&_h3]:mt-0 [&_h3]:mx-0 [&_h3]:mb-[8px] [&_h3]:text-[16px] [&_h3]:font-medium [&_h3]:text-[var(--fg)] [&_h3]:tracking-[-.3px] [&_p]:m-0 [&_p]:text-[12px] [&_p]:leading-[1.6]" role="status">
@@ -836,6 +782,5 @@ function stage(indices?: number[], hunkStart?: number) {
         :changes="large ? geometry.changes : undefined"
       />
     </div>
-    <ContextMenu ref="selectionMenu" />
   </AppCodeSurface>
 </template>

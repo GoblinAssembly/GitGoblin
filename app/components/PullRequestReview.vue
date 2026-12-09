@@ -4,7 +4,7 @@ import { invoke } from "~/lib/native";
 import type { PullRequest } from "~/lib/types";
 
 const props = defineProps<{ repo: string; pr: PullRequest }>();
-defineEmits<{ back: []; editContext: [text: string] }>();
+defineEmits<{ back: [] }>();
 const patch = ref("");
 const loading = ref(true);
 const error = ref("");
@@ -81,6 +81,6 @@ async function openOnline() {
   <AppHint v-if="voteError" role="alert">{{ voteError }} <AppButton :disabled="voteBusy" @click="reviewVote()">Reload vote</AppButton></AppHint>
   <AppHint v-if="error" role="alert">{{ error }}</AppHint>
   <AppHint v-if="loading" role="status">Loading changes…</AppHint>
-  <DiffViewer v-else-if="patch" :text="patch" :review-key="reviewKey" mode="pull-request" @edit-context="$emit('editContext', $event)" />
+  <DiffViewer v-else-if="patch" :text="patch" :review-key="reviewKey" mode="pull-request" />
   <AppHint v-else-if="!error">This pull request has no file changes.</AppHint>
 </template>

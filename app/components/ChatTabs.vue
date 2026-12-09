@@ -215,7 +215,7 @@ defineExpose({ openAll, closePicker: () => (pickerOpen.value = false) });
                 role="tab"
                 aria-haspopup="menu"
                 :aria-selected="selected === thread.id"
-                aria-controls="conversation-panel"
+                aria-controls="git-workspace"
                 :tabindex="selected === thread.id ? 0 : -1"
                 :disabled="disabled"
                 :title="`${thread.title}\n${name(thread)}${worktree(thread) ? ` · ${worktree(thread)}` : ''}\n${thread.worktreePath || root(thread)}`"

@@ -55,6 +55,7 @@ import {
   LoaderCircle,
 } from "lucide-vue-next";
 import { useWorkbench } from "~/composables/useWorkbench";
+import { useT3Threads } from "~/composables/useT3Threads";
 import { useTheme } from "~/composables/useTheme";
 import { branchTree, remoteBranchTree as groupRemoteBranches } from "~/lib/branches";
 import {
@@ -64,7 +65,7 @@ import {
   restoreChatTabs,
   reconcileChatTabs,
 } from "~/lib/chat-tabs";
-import { isThreadRunning, isThreadSettled, isThreadSnoozed } from "~/lib/threads";
+import { isThreadRunning, isThreadSettled, isThreadSnoozed, repositoryThreads } from "~/lib/threads";
 import { desktop, invoke } from "~/lib/native";
 import {
   clampSidebarWidth,
@@ -79,7 +80,6 @@ import {
 import type {
   Commit,
   T3Thread,
-  T3Project,
   GitRequest,
   GitRef,
   GitToolbarPosition,
@@ -98,7 +98,6 @@ const gitToolbarPosition = ref<GitToolbarPosition>("right");
 provide("compactMode", compactMode);
 useHead(() => ({ htmlAttrs: { "data-density": compactMode.value ? "compact" : undefined } }));
 const settingsOpen = ref(false);
-const settingsCategory = ref("appearance");
 const {
   repo,
   recent,
@@ -160,7 +159,6 @@ watch([toast, toastHovered, toastFocused], ([current, hovered, focused], _, onCl
 });
 const filesAsTree = ref(true);
 const preferredSidebarWidth = ref(defaultSidebarWidth);
-const preferredChatWidth = ref<number>();
 const sidebarViewport = ref(1280);
 const preferredFilesWidth = ref<number>();
 const preferredDetailsHeight = ref<number>();
@@ -196,8 +194,6 @@ const sidebarWidth = computed(() =>
     sidebarRoom.value,
   ),
 );
-const maxChatWidth = computed(() => Math.max(300, Math.min(560, sidebarViewport.value - 590)));
-const chatWidth = computed(() => Math.max(300, Math.min(maxChatWidth.value, preferredChatWidth.value ?? 360)));
 let sidebarPointer: number | undefined,
   sidebarStartX = 0,
   sidebarStartWidth = 0;
@@ -606,19 +602,7 @@ watch(workspaceMode, async (mode, previous) => {
   if (sidebarScroll.value)
     sidebarScroll.value.scrollTop = sidebarPositions[mode];
 });
-const context = ref(""),
-  chat = ref<{
-    syncEnabled: boolean; syncError: string;
-    setThreadSync: (enabled: boolean) => void;
-    settle: (id: string) => Promise<void>;
-    newConversation: (trigger?: HTMLButtonElement) => void;
-    pair: (pairing: string, server: string) => Promise<void>;
-    origin: string;
-    connectionError: string;
-    stopAll: () => Promise<void>;
-    focusComposer: () => void;
-  }>(),
-  quickLaunchOpen = ref(false);
+const quickLaunchOpen = ref(false);
 const commitMessages = ref<Record<string, string>>({});
 let commitDialogRepo = "";
 const commitMessage = computed({
@@ -637,11 +621,14 @@ const commitBlocker = computed(() => {
   return "";
 });
 const canCommit = computed(() => !commitBlocker.value);
-const threads = ref<T3Thread[]>([]),
-  projects = ref<T3Project[]>([]),
-  t3Connected = ref(false);
 const hideSnoozed = ref(true);
 const autoCloseSettled = ref(true);
+const chatTabs = ref(restoreChatTabs(null));
+const selectedThreadId = computed(() => chatTabs.value.selected);
+const {
+  threads, projects, connected: t3Connected, activity: chatActivityStates,
+  syncEnabled, syncError, setThreadSync, origin: t3Origin, pair, connectionError, settle, stop,
+} = useT3Threads(chatTabs, hideSnoozed, autoCloseSettled, example, receiveChatSelection);
 const snoozeClock = ref(Date.now());
 const listedThreads = computed(() => hideSnoozed.value
   ? threads.value.filter(thread => !isThreadSnoozed(thread, snoozeClock.value))
@@ -686,15 +673,10 @@ watch(repositoryTabOrder, (order) => {
     localStorage.setItem("gitgoblin.repositoryTabOrder", JSON.stringify(order));
   } catch { /* Tab ordering remains available for this session. */ }
 });
-const chatTabs = ref(restoreChatTabs(null));
-const selectedThreadId = computed(() => chatTabs.value.selected);
 const chatNavigation = ref<{
   openAll: (openOnly?: boolean) => void;
   closePicker: () => void;
 }>();
-const chatActivityStates = ref<
-  Record<string, { attention: boolean; response: string }>
->({});
 const seenResponses = ref<Record<string, string>>({});
 let tabsInitialized = false;
 const chatIndicators = computed(() =>
@@ -722,9 +704,6 @@ function persistChatTabs() {
   }
 }
 watch(chatTabs, persistChatTabs, { deep: true });
-watch(selectedThreadId, () => {
-  context.value = "";
-});
 watch([selectedThreadId, chatVisible, chatActivityStates], () => {
   const id = selectedThreadId.value,
     activity = chatActivityStates.value[id];
@@ -767,15 +746,15 @@ function closeChat(id: string) {
   }
   closingChat.value = thread;
 }
-async function confirmCloseChat(settle: boolean) {
+async function confirmCloseChat(shouldSettle: boolean) {
   const thread = closingChat.value;
   if (!thread) return;
-  if (settle) {
-    if (!t3Connected.value || !chat.value)
+  if (shouldSettle) {
+    if (!t3Connected.value)
       throw new Error(
         "Reconnect T3 Code to settle this conversation, or turn off settling to close only the tab.",
       );
-    await chat.value.settle(thread.id);
+    await settle(thread.id);
   }
   chatTabs.value = closeChatTab(chatTabs.value, thread.id);
 }
@@ -799,7 +778,7 @@ function chatActions(thread: T3Thread): SidebarItem[] {
         example.value ||
         isThreadSettled(thread) ||
         !!thread.archivedAt,
-      run: () => chat.value?.settle(thread.id),
+      run: () => settle(thread.id),
     },
     {
       ...copyItem("Copy conversation title", thread.title),
@@ -862,14 +841,7 @@ const tags = computed(
     snapshot.value?.refs.filter((r) => r.name.startsWith("refs/tags/")) || [],
 );
 const repoThreads = computed(() =>
-  threads.value.filter(
-    (t) =>
-      normalized(
-        t.worktreePath ||
-          projects.value.find((p) => p.id === t.projectId)?.workspaceRoot ||
-          "",
-      ) === normalized(repo.value),
-  ),
+  repositoryThreads(threads.value, projects.value, repo.value),
 );
 const activeAgents = computed(() => repoThreads.value.filter(isThreadRunning));
 const additions = computed(
@@ -1360,7 +1332,7 @@ async function executeDialog() {
 }
 async function stopAgents() {
   try {
-    await chat.value?.stopAll();
+    for (const thread of repoThreads.value.filter(thread => thread.activeRunId)) await stop(thread);
     notice.value = {
       kind: "info",
       message: "Stop requested. Wait until the tasks stop before continuing.",
@@ -1459,17 +1431,12 @@ async function amendCommit() {
     error.value = String(e);
   }
 }
-async function editContext(text: string) {
-  context.value = `Repository: ${repo.value}\n\n${text}`;
-  chatVisible.value = true;
-  await nextTick();
-  chat.value?.focusComposer();
-}
-function receiveThreads(ts: T3Thread[], ps: T3Project[], connected: boolean) {
-  threads.value = ts;
-  projects.value = ps;
-  t3Connected.value = connected;
-}
+watch([selectedThreadId, t3Connected, () => {
+  const thread = threads.value.find(thread => thread.id === selectedThreadId.value);
+  return thread?.worktreePath || projects.value.find(project => project.id === thread?.projectId)?.workspaceRoot;
+}], ([id, connected, path]) => {
+  if (id && connected && path) void openThreadWorktree(path, id);
+});
 watch([listedThreads, autoCloseSettled, t3Connected], ([ts, close, connected], [previous, previouslyClosing]) => {
   if (!connected) return;
   const restoring = !tabsInitialized;
@@ -1676,7 +1643,7 @@ onUnmounted(() => {
     class="app-shell grid grid-cols-[var(--sidebar)_minmax(0,_1fr)] grid-rows-[var(--titlebar-height)_auto_minmax(0,_1fr)] h-[100dvh] overflow-hidden [&_.badge]:text-[9px] [&_.badge]:bg-[var(--raised)] [&_.badge]:text-[var(--fg-secondary)] [&_.badge]:py-[3px] [&_.badge]:px-[5px] [&_.badge]:rounded-[4px] [&_.graph-line.last]:bottom-[50%] [&.resizing-sidebar]:cursor-col-resize! [&.resizing-sidebar]:select-none! [&.resizing-sidebar_*]:cursor-col-resize! [&.resizing-sidebar_*]:select-none! bg-[var(--chrome)] [--pane-heading-height:56px]"
     :class="[{ 'resizing-sidebar': resizingSidebar }]"
     :style="{
-      '--sidebar': `${chatVisible ? chatWidth : sidebarWidth}px`,
+      '--sidebar': `${chatVisible ? 0 : sidebarWidth}px`,
       '--files-width': filesWidth === undefined ? undefined : `${filesWidth}px`,
       '--details-height':
         detailsHeight === undefined ? undefined : `${detailsHeight}px`,
@@ -1996,18 +1963,10 @@ onUnmounted(() => {
       </div>
     </div>
     <aside
+      v-show="!chatVisible"
       id="repository-sidebar"
-      class="sidebar relative min-w-0 bg-[var(--bg)] border-r-[1px] border-r-[var(--line)] flex flex-col min-h-0 [&>.chat-panel]:flex-1 [&>.chat-panel]:[border-left:0] [&>.chat-panel]:[border-top:0] [&_.tree-row.current-worktree]:text-[var(--fg)] [&_.tree-row.current-worktree]:bg-[var(--selection)] [&_.current-worktree_.tiny-label]:text-[var(--fg)] [&_.current-worktree_.tiny-label]:bg-[var(--selection)] [&_.current-worktree_.tiny-label]:py-[2px] [&_.current-worktree_.tiny-label]:px-[5px] [&_.current-worktree_.tiny-label]:rounded-[4px] [&_.worktree-row]:pt-[8px] [&_.worktree-row]:pb-[8px] [&_.worktree-name]:flex [&_.worktree-name]:flex-col [&_.worktree-name]:items-start [&_.worktree-name]:flex-1 [&_.worktree-name]:min-w-0 [&_.worktree-name]:gap-[4px] [&_.worktree-name_strong]:text-[11px] [&_.worktree-name_strong]:font-semibold [&_.worktree-name_strong]:max-w-full [&_.worktree-name_strong]:overflow-hidden [&_.worktree-name_strong]:text-ellipsis [&_.worktree-name_small]:text-[10px] [&_.worktree-name_small]:text-[var(--fg-secondary)] [&_.worktree-name_small]:max-w-full [&_.worktree-name_small]:flex-none [&_.worktree-row_.tiny-label]:shrink-0 [&_.nav-section>.section-heading:not(:first-child)]:border-t-[1px] [&_.nav-section>.section-heading:not(:first-child)]:border-solid [&_.nav-section>.section-heading:not(:first-child)]:border-t-[var(--line)] [&_.nav-section>.section-heading:not(:first-child)]:mt-[12px] [&_.nav-section>.section-heading:not(:first-child)]:pt-[12px] [&_.nav-section>.section-heading:not(:first-child)]:rounded-none [&_button:focus-visible]:[outline:2px_solid_var(--accent)] [&_button:focus-visible]:outline-offset-[-2px] [&_summary:focus-visible]:[outline:2px_solid_var(--accent)] [&_summary:focus-visible]:outline-offset-[-2px] mt-[8px] mr-0 mb-[8px] ml-[8px] border border-solid border-[var(--line)] rounded-[9px] [&_.tree-row]:min-h-[var(--tree-row-height,28px)]! [&_.tree-row]:py-[var(--tree-row-padding,5px)]! [&_.tree-row]:px-[7px]! [&_.tree-row]:text-[length:var(--tree-row-font,12px)]! [&_.tree-row]:rounded-[5px]! [&_.section-heading]:text-[var(--muted)]! [&_.section-heading]:text-[10px]! [&_.section-heading]:tracking-[.04em]!"
+      class="sidebar relative min-w-0 bg-[var(--bg)] border-r-[1px] border-r-[var(--line)] flex flex-col min-h-0 [&_.tree-row.current-worktree]:text-[var(--fg)] [&_.tree-row.current-worktree]:bg-[var(--selection)] [&_.current-worktree_.tiny-label]:text-[var(--fg)] [&_.current-worktree_.tiny-label]:bg-[var(--selection)] [&_.current-worktree_.tiny-label]:py-[2px] [&_.current-worktree_.tiny-label]:px-[5px] [&_.current-worktree_.tiny-label]:rounded-[4px] [&_.worktree-row]:pt-[8px] [&_.worktree-row]:pb-[8px] [&_.worktree-name]:flex [&_.worktree-name]:flex-col [&_.worktree-name]:items-start [&_.worktree-name]:flex-1 [&_.worktree-name]:min-w-0 [&_.worktree-name]:gap-[4px] [&_.worktree-name_strong]:text-[11px] [&_.worktree-name_strong]:font-semibold [&_.worktree-name_strong]:max-w-full [&_.worktree-name_strong]:overflow-hidden [&_.worktree-name_strong]:text-ellipsis [&_.worktree-name_small]:text-[10px] [&_.worktree-name_small]:text-[var(--fg-secondary)] [&_.worktree-name_small]:max-w-full [&_.worktree-name_small]:flex-none [&_.worktree-row_.tiny-label]:shrink-0 [&_.nav-section>.section-heading:not(:first-child)]:border-t-[1px] [&_.nav-section>.section-heading:not(:first-child)]:border-solid [&_.nav-section>.section-heading:not(:first-child)]:border-t-[var(--line)] [&_.nav-section>.section-heading:not(:first-child)]:mt-[12px] [&_.nav-section>.section-heading:not(:first-child)]:pt-[12px] [&_.nav-section>.section-heading:not(:first-child)]:rounded-none [&_button:focus-visible]:[outline:2px_solid_var(--accent)] [&_button:focus-visible]:outline-offset-[-2px] [&_summary:focus-visible]:[outline:2px_solid_var(--accent)] [&_summary:focus-visible]:outline-offset-[-2px] mt-[8px] mr-0 mb-[8px] ml-[8px] border border-solid border-[var(--line)] rounded-[9px] [&_.tree-row]:min-h-[var(--tree-row-height,28px)]! [&_.tree-row]:py-[var(--tree-row-padding,5px)]! [&_.tree-row]:px-[7px]! [&_.tree-row]:text-[length:var(--tree-row-font,12px)]! [&_.tree-row]:rounded-[5px]! [&_.section-heading]:text-[var(--muted)]! [&_.section-heading]:text-[10px]! [&_.section-heading]:tracking-[.04em]!"
     >
-      <ResizeHandle
-        v-if="chatVisible"
-        v-model="preferredChatWidth"
-        label="Resize conversation"
-        controls="conversation-panel"
-        storage-key="gitgoblin.chatWidth"
-        :min="300"
-        :max="maxChatWidth"
-      />
       <div
         v-show="!chatVisible"
         class="sidebar-resize absolute top-0 bottom-0 right-[-4px] w-[8px] z-[30] cursor-col-resize touch-none outline-none [&::after]:[content:''] [&::after]:absolute [&::after]:top-0 [&::after]:bottom-0 [&::after]:left-[3px] [&::after]:w-[2px] [&::after]:bg-[transparent] [&::after]:[transition:background_.12s] [&:hover::after]:bg-[var(--accent)] [&:focus-visible::after]:bg-[var(--accent)] [.resizing-sidebar_&::after]:bg-[var(--accent)]"
@@ -2327,24 +2286,6 @@ onUnmounted(() => {
           </AppHint></template
         >
       </div>
-      <ChatPanel
-        :visible="chatVisible"
-        v-show="chatVisible"
-        ref="chat"
-        :context="context"
-        :example="example"
-        :repo="repo"
-        :selected-thread-id="selectedThreadId"
-        :open-thread-ids="chatTabs.ids"
-        :hide-snoozed="hideSnoozed" :auto-close-settled="autoCloseSettled"
-        :worktrees="snapshot?.worktrees || []"
-        @connect-t3="settingsCategory = 't3'; settingsOpen = true"
-        @activity="chatActivityStates = $event"
-        @clear-context="context = ''"
-        @select-worktree="openThreadWorktree"
-        @threads="receiveThreads"
-        @selection="receiveChatSelection"
-      />
       <div
         v-show="!chatVisible"
         class="sidebar-footer border-t-[1px] border-solid border-t-[var(--line)] py-[10px] px-[12px] bg-[var(--bg)] [&>div]:flex [&>div]:items-center [&>div]:gap-[8px] [&>div]:text-[var(--muted)] [&>div]:text-[10px] [&>div]:pt-[12px] [&>div]:px-[3px] [&>div]:pb-[3px] rounded-b-[8px]"
@@ -2646,7 +2587,6 @@ onUnmounted(() => {
                   "
                   @patch="patch"
                   @scroll-position="rememberReviewScroll"
-                  @edit-context="editContext"
               /></template>
               <div
                 v-else
@@ -2682,7 +2622,7 @@ onUnmounted(() => {
             @select="pr => { selectedPr = pr; view = 'pull-request' }" />
           <PullRequestReview v-if="view === 'pull-request' && selectedPr"
           :key="JSON.stringify([repo, selectedPr.id, selectedPr.base, selectedPr.head])"
-          :repo="repo" :pr="selectedPr" @back="view = 'pull-requests'" @edit-context="editContext" />
+          :repo="repo" :pr="selectedPr" @back="view = 'pull-requests'" />
         </template>
         <template v-else-if="view === 'history'"
           ><div
@@ -2820,7 +2760,6 @@ onUnmounted(() => {
                 :repo="example ? undefined : repo"
                 :target="selectedCommit?.id"
                 mode="history"
-                @edit-context="editContext"
               />
             </template>
             <div
@@ -2915,7 +2854,7 @@ onUnmounted(() => {
     </div>
     <ContextMenu ref="sidebarMenu" @error="error = $event" />
     <GitQuickLaunch v-if="quickLaunchOpen" :commands="quickLaunchCommands" @close="quickLaunchOpen = false" @select="runQuickLaunch" />
-    <AppSettings v-if="settingsOpen" v-model:compact-mode="compactMode" v-model:show-repository-tabs="showRepositoryTabs" v-model:sidebar-section-order="sidebarSectionOrder" v-model:double-click-branch-checkout="doubleClickBranchCheckout" v-model:git-toolbar-position="gitToolbarPosition" v-model:hide-snoozed="hideSnoozed" v-model:auto-close-settled="autoCloseSettled" :sync-enabled="chat?.syncEnabled" :sync-error="chat?.syncError" @sync="chat?.setThreadSync($event)" :theme="theme" :error="themeError" :t3-connected="t3Connected" :t3-origin="chat?.origin" :t3-error="chat?.connectionError" :pair-t3="chat?.pair" :category="settingsCategory" @theme="setTheme" @close="settingsOpen = false; settingsCategory = 'appearance'" />
+    <AppSettings v-if="settingsOpen" v-model:compact-mode="compactMode" v-model:show-repository-tabs="showRepositoryTabs" v-model:sidebar-section-order="sidebarSectionOrder" v-model:double-click-branch-checkout="doubleClickBranchCheckout" v-model:git-toolbar-position="gitToolbarPosition" v-model:hide-snoozed="hideSnoozed" v-model:auto-close-settled="autoCloseSettled" :sync-enabled="syncEnabled" :sync-error="syncError" @sync="setThreadSync($event)" :theme="theme" :error="themeError" :t3-connected="t3Connected" :t3-origin="t3Origin" :t3-error="connectionError" :pair-t3="pair" @theme="setTheme" @close="settingsOpen = false" />
     <Teleport to="body">
       <CloseChatDialog
         v-if="closingChat"
