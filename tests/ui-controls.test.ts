@@ -79,6 +79,23 @@ afterEach(async () => {
   document.body.innerHTML = "";
 });
 
+it("resizes a horizontal split from its current height and resets the saved size", async () => {
+  const handle = component("ResizeHandle");
+  const update = vi.fn();
+  const host = mount(() => Vue.h(handle, {
+    label: "Resize file groups", controls: "unstaged staged", storageKey: "test.splitHeight",
+    min: 60, max: 400, horizontal: true, "onUpdate:modelValue": update,
+  }));
+  const separator = host.querySelector<HTMLElement>('[role="separator"]')!;
+  separator.parentElement!.getBoundingClientRect = () => new DOMRect(0, 0, 500, 284);
+  key(separator, "ArrowUp");
+  expect(update).toHaveBeenLastCalledWith(268);
+  expect(localStorage.getItem("test.splitHeight")).toBe("268");
+  separator.dispatchEvent(new MouseEvent("dblclick"));
+  expect(update).toHaveBeenLastCalledWith(undefined);
+  expect(localStorage.getItem("test.splitHeight")).toBeNull();
+});
+
 it("keeps native button refs and forwards disabled, click, and submit behavior", async () => {
   const button = Vue.ref<HTMLButtonElement>(),
     submit = vi.fn(),

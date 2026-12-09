@@ -162,6 +162,24 @@ const preferredSidebarWidth = ref(defaultSidebarWidth);
 const sidebarViewport = ref(1280);
 const preferredFilesWidth = ref<number>();
 const preferredDetailsHeight = ref<number>();
+const preferredUnstagedHeight = ref<number>();
+const fileGroupContainer = ref<HTMLElement>();
+const fileGroupHeight = ref(0);
+watch(fileGroupContainer, (container, _, cleanup) => {
+  if (!container) return;
+  const observer = new ResizeObserver(([entry]) => {
+    if (entry) fileGroupHeight.value = Math.floor(entry.contentRect.height);
+  });
+  observer.observe(container);
+  cleanup(() => observer.disconnect());
+});
+const minGroupHeight = computed(() => Math.min(60, Math.floor(fileGroupHeight.value / 2)));
+const maxGroupHeight = computed(() => fileGroupHeight.value - minGroupHeight.value);
+const fileGroupRows = computed(() => {
+  if (mode.value === "branch" || preferredUnstagedHeight.value === undefined) return undefined;
+  const height = Math.max(minGroupHeight.value, Math.min(maxGroupHeight.value, preferredUnstagedHeight.value));
+  return `${height}px minmax(0, 1fr)`;
+});
 const historyTab = ref("commit");
 const commitHistory = ref<{ revealCommit: (id: string) => void }>();
 const workspace = ref<HTMLElement>();
@@ -2386,67 +2404,82 @@ onUnmounted(() => {
                   "
                 />
               </div>
-              <div
-                v-for="group in fileGroups"
-                :key="group.mode"
-                class="file-group flex flex-col flex-[0_1_auto] min-h-[62px] [&_+_.file-group]:border-t-[1px] [&_+_.file-group]:border-solid [&_+_.file-group]:border-t-[var(--line)] [&_.file-list-label]:bg-[var(--panel)] [&_.file-list-label]:border-b-[1px] [&_.file-list-label]:border-solid [&_.file-list-label]:border-b-[var(--line)] [&_.file-list-label]:text-[11px] [&_.file-list-label]:tracking-normal [&_.file-list-label]:text-[var(--fg-secondary)] [&_.file-list-label]:py-[9px] [&_.file-list-label]:px-[12px] [&_.file-list]:p-[5px] has-[.small-empty]:min-h-0 has-[.small-empty]:flex-[0_0_auto]"
-              >
+              <div ref="fileGroupContainer" class="grid min-h-0 flex-1 auto-rows-fr grid-cols-1"
+                :style="{ gridTemplateRows: fileGroupRows }">
                 <div
-                  class="file-list-label flex shrink-0 text-[8px] tracking-[0.9px] text-[var(--muted)] font-semibold pt-[12px] pb-[9px] [&_.stage-all]:py-[2px] [&_.stage-all]:px-[6px] [&_.stage-all]:text-[10px] [&_.stage-all]:shrink-0 items-center justify-start gap-[8px] py-[var(--file-heading-padding,7px)]! px-[10px]! bg-[var(--bg)]! [&>span]:py-[2px] [&>span]:px-[6px] [&>span]:rounded-[4px] [&>span]:bg-[var(--raised)] [&>span]:text-[var(--muted)] [&>span]:text-[10px] [&>span]:tabular-nums [&>.stage-all]:ml-auto [&>.stage-all]:text-[var(--accent)]"
+                  v-for="group in fileGroups"
+                  :key="group.mode"
+                  :id="`changed-files-${group.mode}`"
+                  class="file-group relative flex flex-col min-h-0 [&_+_.file-group]:border-t-[1px] [&_+_.file-group]:border-solid [&_+_.file-group]:border-t-[var(--line)] [&_.file-list-label]:bg-[var(--panel)] [&_.file-list-label]:border-b-[1px] [&_.file-list-label]:border-solid [&_.file-list-label]:border-b-[var(--line)] [&_.file-list-label]:text-[11px] [&_.file-list-label]:tracking-normal [&_.file-list-label]:text-[var(--fg-secondary)] [&_.file-list-label]:py-[9px] [&_.file-list-label]:px-[12px] [&_.file-list]:p-[5px]"
                 >
-                  {{ group.label }}<span>{{ group.files.length }}</span
-                  ><AppButton
-                    v-if="group.mode !== 'branch'"
-                    class="stage-all"
-                    :disabled="
-                      (busy && !w.staging.value) ||
-                      example ||
-                      !group.files.length ||
-                      group.files.some((file) => file.conflict)
-                    "
-                    :title="
-                      group.files.some((file) => file.conflict)
-                        ? 'Resolve conflicting files first'
-                        : undefined
-                    "
-                    @click="toggleFileStage(null, group.mode)"
-                  >
-                    {{ group.mode === "staged" ? "Unstage all" : "Stage all" }}
-                  </AppButton>
-                </div>
-                <div
-                  class="file-list min-h-0 flex-[0_1_auto] overflow-auto py-0 px-[7px] [overflow-anchor:none]"
-                >
-                  <FileList
-                    :key="repo"
-                    :files="group.files"
-                    :tree="filesAsTree"
-                    :selected="mode === group.mode ? selected : ''"
-                    :mode="group.mode"
-                    :editable="(!busy || w.staging.value) && !example && group.mode !== 'branch'"
-                    :native-actions="desktop() && !example"
-                    @open-editor="fileLocation('open_editor', $event)"
-                    @reveal="fileLocation('reveal_path', $event)"
-                    @copy-full-path="fileLocation('full_path', $event)"
-                    @error="error = $event"
-                    @select="selectFile($event, group.mode)"
-                    @discard="confirmDiscard"
-                    @toggle-selection="toggleSelectedFiles($event, group.mode)"
-                    @toggle-stage="toggleFileStage($event, group.mode)"
-                    @toggle-folder="toggleFileStage($event, group.mode, true)"
+                  <ResizeHandle
+                    v-if="group.mode === 'working'"
+                    v-model="preferredUnstagedHeight"
+                    class="h-[12px]! -bottom-[6px]! before:absolute before:left-1/2 before:top-1/2 before:h-[3px] before:w-8 before:-translate-x-1/2 before:-translate-y-1/2 before:rounded-full before:bg-[var(--muted)] hover:before:bg-[var(--accent)] focus-visible:before:bg-[var(--accent)]"
+                    label="Resize unstaged and staged files"
+                    controls="changed-files-working changed-files-staged"
+                    storage-key="gitgoblin.unstagedHeight"
+                    :min="minGroupHeight"
+                    :max="maxGroupHeight"
+                    horizontal
                   />
                   <div
-                    v-if="!group.files.length"
-                    class="small-empty flex items-center gap-[8px] px-[5px] py-[7px] text-[11px] text-[var(--fg-secondary)]"
+                    class="file-list-label flex shrink-0 text-[8px] tracking-[0.9px] text-[var(--muted)] font-semibold pt-[12px] pb-[9px] [&_.stage-all]:py-[2px] [&_.stage-all]:px-[6px] [&_.stage-all]:text-[10px] [&_.stage-all]:shrink-0 items-center justify-start gap-[8px] py-[var(--file-heading-padding,7px)]! px-[10px]! bg-[var(--bg)]! [&>span]:py-[2px] [&>span]:px-[6px] [&>span]:rounded-[4px] [&>span]:bg-[var(--raised)] [&>span]:text-[var(--muted)] [&>span]:text-[10px] [&>span]:tabular-nums [&>.stage-all]:ml-auto [&>.stage-all]:text-[var(--accent)]"
                   >
-                    <Check :size="14" aria-hidden="true" />
-                    <p class="m-0">
-                      {{
-                        group.mode === "staged"
-                          ? "No staged changes"
-                          : "Nothing to review here"
-                      }}
-                    </p>
+                    {{ group.label }}<span>{{ group.files.length }}</span
+                    ><AppButton
+                      v-if="group.mode !== 'branch'"
+                      class="stage-all"
+                      :disabled="
+                        (busy && !w.staging.value) ||
+                        example ||
+                        !group.files.length ||
+                        group.files.some((file) => file.conflict)
+                      "
+                      :title="
+                        group.files.some((file) => file.conflict)
+                          ? 'Resolve conflicting files first'
+                          : undefined
+                      "
+                      @click="toggleFileStage(null, group.mode)"
+                    >
+                      {{ group.mode === "staged" ? "Unstage all" : "Stage all" }}
+                    </AppButton>
+                  </div>
+                  <div
+                    class="file-list min-h-0 flex-1 overflow-auto py-0 px-[7px] [overflow-anchor:none]"
+                  >
+                    <FileList
+                      :key="repo"
+                      :files="group.files"
+                      :tree="filesAsTree"
+                      :selected="mode === group.mode ? selected : ''"
+                      :mode="group.mode"
+                      :editable="(!busy || w.staging.value) && !example && group.mode !== 'branch'"
+                      :native-actions="desktop() && !example"
+                      @open-editor="fileLocation('open_editor', $event)"
+                      @reveal="fileLocation('reveal_path', $event)"
+                      @copy-full-path="fileLocation('full_path', $event)"
+                      @error="error = $event"
+                      @select="selectFile($event, group.mode)"
+                      @discard="confirmDiscard"
+                      @toggle-selection="toggleSelectedFiles($event, group.mode)"
+                      @toggle-stage="toggleFileStage($event, group.mode)"
+                      @toggle-folder="toggleFileStage($event, group.mode, true)"
+                    />
+                    <div
+                      v-if="!group.files.length"
+                      class="small-empty flex items-center gap-[8px] px-[5px] py-[7px] text-[11px] text-[var(--fg-secondary)]"
+                    >
+                      <Check :size="14" aria-hidden="true" />
+                      <p class="m-0">
+                        {{
+                          group.mode === "staged"
+                            ? "No staged changes"
+                            : "Nothing to review here"
+                        }}
+                      </p>
+                    </div>
                   </div>
                 </div>
               </div>

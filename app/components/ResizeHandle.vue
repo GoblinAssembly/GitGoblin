@@ -24,6 +24,10 @@ let pointer: number | undefined,
 let observer: ResizeObserver | undefined;
 const clamp = (value: number) =>
   Math.round(Math.max(props.min, Math.min(maximum.value, value)));
+function measure() {
+  const rect = handle.value!.parentElement!.getBoundingClientRect();
+  size.value = Math.round(props.horizontal ? rect.height : rect.width);
+}
 function save(value: number | undefined) {
   try {
     if (value === undefined) localStorage.removeItem(props.storageKey);
@@ -37,6 +41,7 @@ function startResize(event: PointerEvent) {
   event.preventDefault();
   pointer = event.pointerId;
   start = props.horizontal ? event.clientY : event.clientX;
+  measure();
   startSize = size.value;
   dragging.value = true;
   handle.value!.focus({ preventScroll: true });
@@ -59,6 +64,7 @@ function stop(event: PointerEvent) {
     handle.value.releasePointerCapture(event.pointerId);
 }
 function keydown(event: KeyboardEvent) {
+  measure();
   const decrease = props.horizontal ? "ArrowUp" : "ArrowLeft";
   const increase = props.horizontal ? "ArrowDown" : "ArrowRight";
   let value: number;
@@ -89,12 +95,8 @@ onMounted(() => {
   } catch {
     /* Use the layout's default size when storage is unavailable. */
   }
-  const parent = handle.value!.parentElement!;
-  observer = new ResizeObserver(() => {
-    const rect = parent.getBoundingClientRect();
-    size.value = Math.round(props.horizontal ? rect.height : rect.width);
-  });
-  observer.observe(parent);
+  observer = new ResizeObserver(measure);
+  observer.observe(handle.value!.parentElement!);
 });
 onUnmounted(() => observer?.disconnect());
 </script>
