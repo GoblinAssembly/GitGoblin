@@ -1,10 +1,18 @@
 # Releases and automatic updates
 
 Run `npm run release:version -- X.Y.Z` to stamp all five version files, then commit them.
-Push a matching stable `vX.Y.Z` tag. The release workflow checks versions,
-creates a draft, tests and builds all platforms, then publishes only after every
-build and the updater manifest validation succeed. Failed builds leave a draft;
-rerun failed jobs to finish it. Never replace assets of an already published release.
+Push a matching stable `vX.Y.Z` tag. The release workflow checks versions and creates a draft.
+After the Windows tests and build pass, it verifies the NSIS and MSI downloads and
+their updater signatures, then publishes the tag as a GitHub pre-release. Windows
+users can download either installer immediately from the tag's release page.
+The app's automatic update feed stays on the previous stable release.
+
+One macOS runner builds Apple Silicon and Intel in sequence so each upload can
+merge its entry into `latest.json`. After the complete manifest passes validation,
+the workflow promotes that same pre-release to the latest stable release.
+If the Mac runner is unavailable, the Windows downloads remain public.
+Use **Re-run failed jobs** to finish the release without rebuilding Windows.
+Never replace public Windows installers or modify assets of a stable release.
 
 Windows ships NSIS .exe and MSI installers. The updater prefers NSIS. macOS ships
 separate Apple Silicon and Intel DMGs plus app archives for updates. Linux releases

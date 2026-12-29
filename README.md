@@ -39,7 +39,7 @@ To verify a change, compare the copied SVG with its upstream source and check a 
 
 ## Releases
 
-Run `npm run release:version -- X.Y.Z`, commit the version changes, and push a matching `vX.Y.Z` tag. The workflow tests and builds Windows, macOS (Apple Silicon and Intel), and Linux, then publishes only after validating every signed updater asset.
+Run `npm run release:version -- X.Y.Z`, commit the version changes, and push a matching `vX.Y.Z` tag. The workflow publishes Windows installers as a pre-release as soon as they pass validation. Automatic updates stay on the previous stable version until both macOS builds (Apple Silicon and Intel) and the complete updater manifest pass validation.
 
 The app downloads updates in the background and offers **Restart to update**. See [release and signing setup](docs/releases.md) for secrets, platform packages, and first-install requirements.
 

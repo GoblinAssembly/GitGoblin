@@ -32,51 +32,52 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "GitGoblin $GITHUB_REF_NAME" --generate-notes
           fi
           echo "id=$(gh release view "$GITHUB_REF_NAME" --json databaseId --jq .databaseId)" >> "$GITHUB_OUTPUT"
-  build:
+  windows:
     needs: prepare
-    strategy:
-      fail-fast: false
-      # Each action merges latest.json. Serialize uploads to prevent lost platforms.
-      max-parallel: 1
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: nsis,msi
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            bundles: app,dmg
-          # Linux releases are paused. Restore the validator requirement when re-enabling.
-          # - os: ubuntu-22.04
-          #   target: x86_64-unknown-linux-gnu
-          #   bundles: appimage,deb,rpm
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/prepare-release-build
         with:
-          node-version: 22
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+          targets: x86_64-pc-windows-msvc
+      - name: Only upload Windows installers to a draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/releases/${{ needs.prepare.outputs.release_id }}" --jq .draft)" = true
+      - uses: tauri-apps/tauri-action@v1
+        env: &signing
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          targets: ${{ matrix.target }}
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
+          releaseDraft: true
+          updaterJsonPreferNsis: true
+          args: --target x86_64-pc-windows-msvc --bundles nsis,msi
+      - name: Publish Windows downloads without changing the stable updater feed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir release-check
+          gh api "repos/$GITHUB_REPOSITORY/releases/${{ needs.prepare.outputs.release_id }}" > release-check/release.json
+          node scripts/check-update-manifest.mjs release-check/latest.json "$GITHUB_REF_NAME" release-check/release.json --windows-preview
+          gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false --title "GitGoblin $GITHUB_REF_NAME (Windows downloads)"
+  macos:
+    needs: [prepare, windows]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare-release-build
         with:
-          workspaces: src-tauri -> target
-          shared-key: desktop-${{ matrix.os }}-${{ matrix.target }}
-      # - name: Linux dependencies
-      #   if: runner.os == 'Linux'
-      #   run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev libayatana-appindicator3-dev libdbus-1-dev patchelf
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Only add macOS builds to a pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/releases/${{ needs.prepare.outputs.release_id }}" --jq .prerelease)" = true
       - name: Configure optional macOS signing
-        if: runner.os == 'macOS'
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -91,19 +92,25 @@ jobs:
               printf '%s=%s\n' "$name" "${!name}" >> "$GITHUB_ENV"
             done
           fi
-      - uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      # Use one runner and serialize uploads because each action merges latest.json.
+      - name: Build Apple Silicon
+        uses: tauri-apps/tauri-action@v1
+        env: *signing
         with:
           releaseId: ${{ needs.prepare.outputs.release_id }}
           tagName: ${{ github.ref_name }}
-          releaseDraft: true
-          updaterJsonPreferNsis: true
-          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          prerelease: true
+          args: --target aarch64-apple-darwin --bundles app,dmg
+      - name: Build Intel
+        uses: tauri-apps/tauri-action@v1
+        env: *signing
+        with:
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
+          prerelease: true
+          args: --target x86_64-apple-darwin --bundles app,dmg
   publish:
-    needs: [prepare, build]
+    needs: [prepare, macos]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -114,4 +121,4 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir release-check
           gh api "repos/$GITHUB_REPOSITORY/releases/${{ needs.prepare.outputs.release_id }}" > release-check/release.json
           node scripts/check-update-manifest.mjs release-check/latest.json "$GITHUB_REF_NAME" release-check/release.json
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          gh release edit "$GITHUB_REF_NAME" --prerelease=false --latest --title "GitGoblin $GITHUB_REF_NAME"

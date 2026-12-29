@@ -1,0 +1,26 @@
+name: Prepare release build
+description: Install the release toolchains and test GitGoblin on the build host
+inputs:
+  targets:
+    description: Rust targets to install, separated by commas
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ inputs.targets }}
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: src-tauri -> target
+        shared-key: desktop-${{ runner.os }}-${{ runner.arch }}
+    - shell: bash
+      run: |
+        npm ci
+        npm run typecheck
+        npm test
+        cargo test --locked --manifest-path src-tauri/Cargo.toml
