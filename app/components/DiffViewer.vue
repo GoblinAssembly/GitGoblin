@@ -364,6 +364,23 @@ function toggle(index: number) {
   next.has(index) ? next.delete(index) : next.add(index);
   selected.value = next;
 }
+function copyDiff(event: ClipboardEvent) {
+  const selection = window.getSelection();
+  if (!event.clipboardData || !selection?.rangeCount || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  if (!scroller.value?.contains(range.commonAncestorContainer)) return;
+
+  // The fragment preserves partial first and last lines, even inside syntax tokens.
+  const lines = [...range.cloneContents().querySelectorAll<HTMLElement>(".diff-line code")];
+  const side = lines[0]?.dataset.side;
+  if (lines.length < 2 || lines.at(-1)?.dataset.side !== side) return;
+  const text = lines
+    .filter(line => line.dataset.side === side)
+    .map(line => line.textContent)
+    .join("\n");
+  event.clipboardData.setData("text/plain", text);
+  event.preventDefault();
+}
 function stage(indices?: number[], hunkStart?: number) {
   if (preparing.value || patching.value) return;
   error.value = '';
@@ -527,6 +544,7 @@ function stage(indices?: number[], hunkStart?: number) {
           <div
             v-else-if="!preparing"
             class="diff-content"
+            @copy="copyDiff"
             :style="
               large && layout !== 'split'
                 ? { minWidth: `${geometry.width}px` }
@@ -606,7 +624,7 @@ function stage(indices?: number[], hunkStart?: number) {
                               row[side]!.kind === 'add' ||
                               row[side]!.kind === 'delete'
                             "
-                            class="line-select flex justify-center items-center w-[20px] min-w-[20px] max-w-[20px] min-h-[var(--diff-row-height)] rounded-none p-0 text-[15px] opacity-[0.5] text-[var(--muted)] leading-[1] hover:opacity-[1]"
+                            class="line-select select-none flex justify-center items-center w-[20px] min-w-[20px] max-w-[20px] min-h-[var(--diff-row-height)] rounded-none p-0 text-[15px] opacity-[0.5] text-[var(--muted)] leading-[1] hover:opacity-[1]"
                             :aria-label="`Select ${side === 'left' ? 'old' : 'new'} line ${row[side]!.old || row[side]!.next}`"
                             :aria-pressed="selected.has(row[side]!.index)"
                             @click="toggle(row[side]!.index)"
@@ -636,6 +654,7 @@ function stage(indices?: number[], hunkStart?: number) {
                             }}</span
                           >
                           <code
+                            :data-side="side"
                             class="[:where(&)]:font-['Cascadia_Code',_'JetBrains_Mono',_Consolas,_monospace]"
                             ><template v-if="formattedJson.has(row[side]!.index)">{{ formattedJson.get(row[side]!.index) }}</template
 
@@ -674,7 +693,7 @@ function stage(indices?: number[], hunkStart?: number) {
                   >
                     <AppButton
                       v-if="line.kind === 'add' || line.kind === 'delete'"
-                      class="line-select flex justify-center items-center w-[20px] min-w-[20px] max-w-[20px] min-h-[var(--diff-row-height)] rounded-none p-0 text-[15px] opacity-[0.5] text-[var(--muted)] leading-[1] hover:opacity-[1]"
+                      class="line-select select-none flex justify-center items-center w-[20px] min-w-[20px] max-w-[20px] min-h-[var(--diff-row-height)] rounded-none p-0 text-[15px] opacity-[0.5] text-[var(--muted)] leading-[1] hover:opacity-[1]"
                       :aria-label="`Select changed line ${line.next || line.old}`"
                       :aria-pressed="selected.has(line.index)"
                       @click="toggle(line.index)"

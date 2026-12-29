@@ -34,7 +34,7 @@ function mount(name: string, props: Record<string, unknown>, compactMode = false
   document.body.append(host);
   const app = Vue.createApp(component(name), props);
   app.provide("compactMode", Vue.ref(compactMode));
-  for (const name of ['AppButton', 'AppCodeSurface', 'ContextMenu', 'DiffFileNavigator', 'DiffOverview', 'ImageDiff'])
+  for (const name of ['AppButton', 'AppCodeSurface', 'ChatMarkdown', 'ContextMenu', 'DiffFileNavigator', 'DiffOverview', 'ImageDiff'])
     app.component(name, { setup: (_, { slots, expose }) => { expose({ close: () => {} }); return () => Vue.h(name === 'AppButton' ? 'button' : 'div', slots.default?.()); } });
   app.mount(host);
   return { host, stop: () => { app.unmount(); host.remove(); } };
@@ -178,6 +178,35 @@ it('cancels obsolete large-diff workers and renders only the latest result', asy
     expect(host.textContent).toContain('latest file');
     expect(host.textContent).not.toContain('obsolete file');
   } finally { app.unmount(); localStorage.removeItem('gitgoblin.diffFontSize'); vi.unstubAllGlobals(); }
+});
+
+it.each(['Unified', 'Side by side'])('copies only selected code and preserves blank lines in %s diffs', async (layout) => {
+  const text = [
+    'diff --git a/a.cs b/a.cs', '--- a/a.cs', '+++ b/a.cs', '@@ -1,3 +1,4 @@',
+    '-old first', '-old second', '-old third', '+skip first', '+', '+\t  second ·  ', '+    last skip',
+  ].join('\n');
+  const { host, stop } = mount('DiffViewer', { text, mode: 'working' });
+  const selection = window.getSelection()!;
+  try {
+    await Vue.nextTick();
+    Array.from(host.querySelectorAll<HTMLButtonElement>('.diff-layout button')).find(button => button.textContent.trim() === layout)!.click();
+    await Vue.nextTick();
+    const code = host.querySelectorAll('.add code');
+    const textNode = (line: Element) => Array.from(line.childNodes).find(node => node.textContent)!;
+    const range = document.createRange();
+    range.setStart(textNode(code[0]!), 5);
+    range.setEnd(textNode(code[3]!), 8);
+    selection.addRange(range);
+    const clipboardData = new DataTransfer();
+    const event = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData });
+    code[0]!.dispatchEvent(event);
+    expect(clipboardData.getData('text/plain')).toBe('first\n\n\t  second ·  \n    last');
+    expect(event.defaultPrevented).toBe(true);
+  } finally {
+    selection.removeAllRanges();
+    stop();
+    localStorage.removeItem('gitgoblin.diffLayout');
+  }
 });
 
 it('toggles JSON formatting on both sides and in unified view', async () => {
